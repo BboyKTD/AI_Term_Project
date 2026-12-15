@@ -4,3 +4,6 @@ __pycache__/
 data/cache/
 .env
 .DS_Store
+
+# 含個資，不公開
+AI_Project_Plan.pdf
