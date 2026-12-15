@@ -1,0 +1,372 @@
+"""投資組合健檢助手 — Gradio 介面。執行：python app.py"""
+from __future__ import annotations
+
+import html
+import os
+from pathlib import Path
+
+import gradio as gr
+import pandas as pd
+
+from portfolio_checkup import charts
+from portfolio_checkup.assistant import ask, generate_report, make_llm_fallback, unverified_numbers
+from portfolio_checkup.etf_holdings import HoldingsProvider, HoldingsValidationError, read_holdings_csv
+from portfolio_checkup.exposure import analyze, company_sources, etf_overlap, scenario_company, scenario_industry
+from portfolio_checkup.llm_providers import PROVIDERS, SUGGESTED_MODELS, available_providers, get_provider
+from portfolio_checkup.llm_tools import PortfolioTools
+from portfolio_checkup.market_data import MarketData
+from portfolio_checkup.positions import read_positions_csv, validate_positions
+
+ROOT = Path(__file__).resolve().parent
+
+
+def load_dotenv(path: Path = ROOT / ".env") -> None:
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            os.environ.setdefault(key.strip(), value.strip().strip("'\""))
+
+
+load_dotenv()
+MARKET = MarketData.load()
+
+POSITION_HEADERS = ["代號", "股數", "平均成本"]
+EXAMPLE_POSITIONS = pd.DataFrame(
+    [["2330", 1000, 600], ["2317", 2000, 150], ["0050", 3000, 60], ["0056", 5000, 35], ["00878", 8000, 20]],
+    columns=POSITION_HEADERS)
+
+
+def money(x) -> str:
+    return "—" if x is None or pd.isna(x) else f"{x:,.0f} 元"
+
+
+def pct(x) -> str:
+    return "—" if x is None or pd.isna(x) else f"{x * 100:.2f}%"
+
+
+# ---------- 畫面元素 ----------
+
+CSS = """
+.kpi-row {display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:12px;}
+.kpi {background:#fff; border:1px solid rgba(11,11,11,.10); border-radius:8px; padding:12px 14px;}
+.kpi .label {color:#666; font-size:13px;}
+.kpi .value {color:#191919; font-size:22px; font-weight:600; margin-top:2px;}
+.kpi .sub {color:#666; font-size:12px; margin-top:2px;}
+.notes {color:#666; font-size:13px; margin:10px 0 0 0; padding-left:18px;}
+"""
+
+FORCE_LIGHT = """() => {
+  const u = new URL(window.location.href);
+  if (u.searchParams.get('__theme') !== 'light') { u.searchParams.set('__theme', 'light'); window.location.replace(u.href); }
+}"""
+
+
+def kpi_html(a) -> str:
+    c = a.concentration
+    top = a.companies.iloc[0] if len(a.companies) else None
+    pnl = a.total_pnl
+    tiles = [
+        ("組合總市值", money(a.total_value), f"股價日期 {a.price_date}"),
+        ("未實現損益", money(pnl), "有缺漏成本時不計算" if pnl is None else
+         (f"報酬率 {pnl / a.total_cost * 100:.2f}%" if a.total_cost else "")),
+        ("配置類型", a.mode, f"{len(a.positions)} 檔商品"),
+        ("最大單一公司曝險", pct(c["top1_pct"]), f"{top['name']}（直接＋間接）" if top is not None else "—"),
+        ("有效持股數", "—" if c["effective_n"] is None else f"{c['effective_n']:.2f}",
+         f"HHI {c['hhi']:.3f}" if c["hhi"] is not None else "無可拆解持股"),
+        ("已拆解涵蓋率", pct(c["coverage"]), f"共 {c['n_companies']} 家公司"),
+    ]
+    body = "".join(f'<div class="kpi"><div class="label">{html.escape(l)}</div><div class="value">{html.escape(v)}'
+                   f'</div><div class="sub">{html.escape(s)}</div></div>' for l, v, s in tiles)
+    notes = "".join(f"<li>{html.escape(n)}</li>" for n in a.notes)
+    return f'<div class="kpi-row">{body}</div>' + (f'<ul class="notes">{notes}</ul>' if notes else "")
+
+
+def positions_table(a) -> pd.DataFrame:
+    p = a.positions
+    return pd.DataFrame({
+        "代號": p["code"], "名稱": p["name"],
+        "類型": [t if t == "個股" else f"ETF（{k}）" for t, k in zip(p["type"], p["etf_kind"])],
+        "股數": p["shares"].map(lambda x: f"{x:,.0f}"), "收盤價": p["close"].map(lambda x: f"{x:,.2f}"),
+        "市值": p["market_value"].map(money), "占比": p["weight"].map(pct),
+        "未實現損益": p["unrealized_pnl"].map(money), "報酬率": p["pnl_pct"].map(pct),
+    })
+
+
+def companies_table(a) -> pd.DataFrame:
+    c = a.companies
+    return pd.DataFrame({
+        "代號": c["code"], "名稱": c["name"], "產業": c["industry"], "合併曝險": c["value"].map(money),
+        "占組合": c["pct"].map(pct), "直接": c["direct_value"].map(money), "間接": c["indirect_value"].map(money),
+        "來源": c["sources"],
+    })
+
+
+def industries_table(a) -> pd.DataFrame:
+    i = a.industries
+    return pd.DataFrame({"產業": i["industry"], "金額": i["value"].map(money), "占組合": i["pct"].map(pct)})
+
+
+def etf_status_table(a) -> pd.DataFrame:
+    s = a.etf_status
+    return pd.DataFrame({
+        "代號": s["code"], "名稱": s["name"], "類型": s["etf_kind"], "持股資料來源": s["source"],
+        "資料日期": s["as_of"].astype(str), "持股數": s["n_holdings"], "台股持股": s["stock_weight"].map(pct),
+        "非台股／其他": s["other_weight"].map(pct), "未拆解": s["undecomposed_weight"].map(pct), "備註": s["notes"],
+    })
+
+
+def overlap_outputs(holdings: dict):
+    etfs = [h for h in holdings.values() if h is not None]
+    if len(etfs) < 2:
+        return None, pd.DataFrame({"說明": ["持有兩檔以上且有持股資料的 ETF 時，才會計算重疊度"]})
+    names = [h.etf_code for h in etfs]
+    matrix = pd.DataFrame(index=names, columns=names, dtype=float)
+    pairs = []
+    for i, a in enumerate(etfs):
+        for b in etfs[i + 1:]:
+            o = etf_overlap(a, b)
+            matrix.loc[a.etf_code, b.etf_code] = matrix.loc[b.etf_code, a.etf_code] = o["overlap"]
+            top = "、".join(o["common"]["name"].head(3))
+            pairs.append({"ETF A": a.etf_code, "ETF B": b.etf_code, "重疊度": pct(o["overlap"]),
+                          "共同持股數": o["n_common"], "重疊最多的持股": top})
+    table = pd.DataFrame(pairs).sort_values("重疊度", ascending=False, key=lambda s: s.str.rstrip("%").astype(float))
+    return charts.overlap_heatmap(matrix), table
+
+
+# ---------- 事件處理 ----------
+
+def load_positions_file(file):
+    if file is None:
+        return gr.update()
+    df = read_positions_csv(file)
+    cols = [c for c in ("code", "shares", "avg_cost") if c in df.columns]
+    return df[cols].rename(columns=dict(zip(("code", "shares", "avg_cost"), POSITION_HEADERS)))
+
+
+def provider_status() -> str:
+    ok = available_providers()
+    return ("已設定 API key：" + "、".join(ok)) if ok else "尚未設定任何 LLM API key，AI 功能無法使用（其餘分析不受影響）"
+
+
+def update_models(provider_name):
+    models = SUGGESTED_MODELS[provider_name]
+    return gr.update(choices=models, value=models[0])
+
+
+def _provider(provider_name, model):
+    return get_provider(provider_name, (model or "").strip() or None)
+
+
+def run_analysis(table, etf_file, use_llm_search, provider_name, model):
+    raw = pd.DataFrame(table, columns=POSITION_HEADERS).rename(
+        columns=dict(zip(POSITION_HEADERS, ("code", "shares", "avg_cost"))))
+    raw = raw[raw["code"].astype(str).str.strip().ne("") & raw["code"].notna()]
+    positions, issues = validate_positions(raw, MARKET)
+    messages = [f"- {'錯誤' if i.level == 'error' else '提醒'}：{i.code} {i.message}" for i in issues]
+
+    fallback = None
+    if use_llm_search:
+        try:
+            fallback = make_llm_fallback(_provider(provider_name, model))
+        except RuntimeError as e:
+            messages.append(f"- 提醒：無法啟用 LLM 搜尋備援（{e}）")
+    provider = HoldingsProvider(MARKET, llm_fallback=fallback)
+    if etf_file is not None:
+        try:
+            provider.add_overrides(read_holdings_csv(etf_file, MARKET))
+        except HoldingsValidationError as e:
+            messages.append(f"- 錯誤：ETF 持股 CSV 無法使用（{e}）")
+
+    if positions.empty:
+        messages.append("- 沒有可分析的持股，請確認代號與股數")
+        no_company = gr.update(choices=[], value=None)
+        return ["\n".join(messages), "", None, None, None, None, no_company, None, None, None, None, None, None]
+
+    holdings = {c: provider.get(c) for c in positions["code"] if MARKET.get(c)["is_etf"]}
+    a = analyze(positions, MARKET, holdings)
+    tools = PortfolioTools(a, MARKET, provider.get)
+    overlap_fig, overlap_df = overlap_outputs(holdings)
+    company_choices = [f"{r['name']}（{r['code']}）" for _, r in a.companies.iterrows()]
+    state = {"analysis": a, "tools": tools}
+    status = "\n".join(messages) if messages else f"分析完成（資料來源：{MARKET.source}）"
+    return [
+        status, kpi_html(a),
+        charts.allocation_bar(a), positions_table(a),
+        charts.company_stacked(a), companies_table(a),
+        gr.update(choices=company_choices, value=company_choices[0] if company_choices else None),
+        charts.industry_bar(a), industries_table(a),
+        overlap_fig, overlap_df,
+        etf_status_table(a),
+        state,
+    ]
+
+
+def _code_from_choice(choice: str) -> str:
+    return choice.rsplit("（", 1)[-1].rstrip("）")
+
+
+def show_company_sources(state, choice):
+    if not state or not choice:
+        return None
+    src = company_sources(state["analysis"], _code_from_choice(choice))
+    return pd.DataFrame({"來源商品": src["source_name"] + "（" + src["source_code"] + "）", "方式": src["via"],
+                         "在來源中的權重": src["weight_in_source"].map(pct), "曝險": src["value"].map(money),
+                         "占組合": src["pct"].map(pct)})
+
+
+def scenario_targets(state, target_type):
+    if not state:
+        return gr.update(choices=[], value=None)
+    a = state["analysis"]
+    if target_type == "單一公司":
+        choices = [f"{r['name']}（{r['code']}）" for _, r in a.companies.iterrows()]
+    else:
+        choices = [i for i in a.industries["industry"] if i not in ("未拆解部位", "非台股／其他")]
+    return gr.update(choices=choices, value=choices[0] if choices else None)
+
+
+def run_scenario_ui(state, target_type, target, drop_pct):
+    if not state or not target:
+        return "請先完成分析並選擇目標", None
+    a = state["analysis"]
+    if target_type == "單一公司":
+        s = scenario_company(a, _code_from_choice(target), drop_pct / 100)
+    else:
+        s = scenario_industry(a, target, drop_pct / 100)
+    md = (f"**假設 {target} 下跌 {drop_pct:g}%**：受影響曝險 {money(s['exposure_value'])}，"
+          f"估計組合損失 **{money(s['loss'])}**，約占組合 **{pct(s['portfolio_impact'])}**。\n\n"
+          "假設只有目標下跌，其他資產與 ETF 折溢價不變；未拆解與非台股部位不計入。此為簡化估算，不是股價預測。")
+    return md, charts.scenario_bar(s["by_source"])
+
+
+def _render_ai(result, tools: PortfolioTools) -> str:
+    text = result.text
+    flagged = unverified_numbers(text, tools.known_numbers, set(MARKET.securities["code"]))
+    if flagged:
+        text += ("\n\n> **數字核對提醒**：以下數字無法對應到程式計算結果，請自行核對："
+                 + "、".join(flagged))
+    if result.tool_calls:
+        calls = "\n".join(f"- `{c.name}` {c.args}" + ("（錯誤）" if c.is_error else "") for c in result.tool_calls)
+        text += f"\n\n<details><summary>AI 查詢了 {len(result.tool_calls)} 次計算工具</summary>\n\n{calls}\n</details>"
+    return text + f"\n\n<sub>由 {result.provider}（{result.model}）產生</sub>"
+
+
+def ai_report(state, provider_name, model):
+    if not state:
+        return "請先完成分析"
+    try:
+        result = generate_report(_provider(provider_name, model), state["tools"])
+    except Exception as e:  # noqa: BLE001 — 外部 API 失敗時顯示原因即可
+        return f"AI 產生失敗：{e}"
+    return _render_ai(result, state["tools"])
+
+
+def ai_chat(message, history, state, provider_name, model):
+    history = history or []
+    if not message.strip():
+        return "", history
+    if not state:
+        return "", history + [{"role": "user", "content": message},
+                              {"role": "assistant", "content": "請先完成分析"}]
+    prior = [{"role": m["role"], "content": m["content"] if isinstance(m["content"], str) else str(m["content"])}
+             for m in history]
+    try:
+        result = ask(_provider(provider_name, model), state["tools"], prior, message)
+        reply = _render_ai(result, state["tools"])
+    except Exception as e:  # noqa: BLE001
+        reply = f"AI 回答失敗：{e}"
+    return "", history + [{"role": "user", "content": message}, {"role": "assistant", "content": reply}]
+
+
+# ---------- 版面 ----------
+
+def create_app() -> gr.Blocks:
+    providers = list(PROVIDERS)
+    default_provider = (available_providers() or providers)[0]
+    with gr.Blocks(title="投資組合健檢助手") as demo:
+        state = gr.State(None)
+        gr.Markdown("# 投資組合健檢助手\n依實際持股分析公司與產業曝險，支援純個股、純 ETF 或混合配置。"
+                    "數字皆由程式計算，AI 只負責解釋。")
+
+        with gr.Row():
+            with gr.Column(scale=3):
+                table = gr.Dataframe(value=EXAMPLE_POSITIONS, headers=POSITION_HEADERS,
+                                     datatype=["str", "number", "number"], column_count=3, interactive=True,
+                                     label="持股（代號、股數、平均成本；可直接編輯或新增列）")
+                with gr.Accordion("匯入 CSV（持股清單、ETF 持股覆蓋）", open=False):
+                    with gr.Row():
+                        pos_file = gr.File(label="持股 CSV（欄位：代號, 股數, 平均成本）", file_types=[".csv"],
+                                           type="filepath")
+                        etf_file = gr.File(label="（選用）ETF 持股 CSV 覆蓋（欄位：ETF代號, 股票名稱, 權重）",
+                                           file_types=[".csv"], type="filepath")
+            with gr.Column(scale=2):
+                with gr.Group():
+                    provider_dd = gr.Dropdown(providers, value=default_provider, label="LLM 供應商")
+                    model_dd = gr.Dropdown(SUGGESTED_MODELS[default_provider],
+                                           value=SUGGESTED_MODELS[default_provider][0],
+                                           allow_custom_value=True, label="模型（可自行輸入其他模型 ID）")
+                    use_search = gr.Checkbox(value=False, label="ETF 持股取得不到時，用 LLM 網路搜尋補足（會產生 API 費用）")
+                    gr.Markdown(provider_status())
+                run_btn = gr.Button("開始分析", variant="primary")
+                status = gr.Markdown()
+
+        kpis = gr.HTML()
+
+        with gr.Tabs():
+            with gr.Tab("配置與損益"):
+                alloc_plot = gr.Plot(show_label=False)
+                pos_df = gr.Dataframe(label="持股明細", interactive=False, wrap=True)
+            with gr.Tab("公司曝險"):
+                company_plot = gr.Plot(show_label=False)
+                with gr.Row():
+                    company_dd = gr.Dropdown([], label="查看某公司的曝險來源")
+                company_src_df = gr.Dataframe(label="曝險來源明細", interactive=False)
+                companies_df = gr.Dataframe(label="全部公司曝險（穿透後）", interactive=False, wrap=True, max_height=420)
+            with gr.Tab("產業曝險"):
+                industry_plot = gr.Plot(show_label=False)
+                industries_df = gr.Dataframe(label="產業曝險", interactive=False)
+            with gr.Tab("ETF 重疊"):
+                overlap_plot = gr.Plot(show_label=False)
+                overlap_df = gr.Dataframe(label="兩兩重疊度", interactive=False, wrap=True)
+            with gr.Tab("情境試算"):
+                with gr.Row():
+                    sc_type = gr.Radio(["單一公司", "整個產業"], value="單一公司", label="情境類型")
+                    sc_target = gr.Dropdown([], label="目標")
+                    sc_drop = gr.Slider(1, 50, value=10, step=1, label="假設跌幅（%）")
+                sc_btn = gr.Button("試算")
+                sc_md = gr.Markdown()
+                sc_plot = gr.Plot(show_label=False)
+            with gr.Tab("資料狀態"):
+                etf_status_df = gr.Dataframe(label="ETF 持股資料來源與拆解範圍", interactive=False, wrap=True)
+                gr.Markdown("股價與產業：證交所／櫃買中心 OpenAPI。ETF 持股：MoneyDJ 持股明細（每週更新，日期可能晚於股價），"
+                            "取得不到時依序使用本機快照、LLM 搜尋。ETF 權重乘上市價為近似曝險，第一版不推估衍生工具。")
+            with gr.Tab("AI 健檢與問答"):
+                report_btn = gr.Button("產生 AI 健檢摘要", variant="primary")
+                report_md = gr.Markdown()
+                chatbot = gr.Chatbot(label="追問（例如：台積電的曝險從哪裡來？半導體跌 20% 會怎樣？）", height=420)
+                with gr.Row():
+                    question = gr.Textbox(placeholder="輸入問題後按 Enter", show_label=False, scale=5)
+                    ask_btn = gr.Button("送出", scale=1)
+
+        pos_file.change(load_positions_file, pos_file, table)
+        provider_dd.change(update_models, provider_dd, model_dd)
+        run_btn.click(
+            run_analysis, [table, etf_file, use_search, provider_dd, model_dd],
+            [status, kpis, alloc_plot, pos_df, company_plot, companies_df, company_dd,
+             industry_plot, industries_df, overlap_plot, overlap_df, etf_status_df, state],
+        ).then(scenario_targets, [state, sc_type], sc_target).then(
+            show_company_sources, [state, company_dd], company_src_df)
+        company_dd.change(show_company_sources, [state, company_dd], company_src_df)
+        sc_type.change(scenario_targets, [state, sc_type], sc_target)
+        sc_btn.click(run_scenario_ui, [state, sc_type, sc_target, sc_drop], [sc_md, sc_plot])
+        report_btn.click(ai_report, [state, provider_dd, model_dd], report_md)
+        for trigger in (question.submit, ask_btn.click):
+            trigger(ai_chat, [question, chatbot, state, provider_dd, model_dd], [question, chatbot])
+    return demo
+
+
+if __name__ == "__main__":
+    create_app().launch(css=CSS, js=FORCE_LIGHT, theme=gr.themes.Default(), share=bool(os.environ.get("GRADIO_SHARE")))

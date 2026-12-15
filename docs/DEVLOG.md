@@ -1,0 +1,109 @@
+# 開發紀錄與交接文件（投資組合健檢助手）
+
+> 這份文件給「接手的人」或「新的 Claude Code session」讀，讀完就能接續開發。
+> 每完成一個階段請更新「目前進度」與「討論與決策紀錄」。最後更新：2026-12-15。
+
+## 1. 專案目標
+
+AI 課程期末專案（**繳交期限 2026-12-21**），依 `AI_Project_Plan.pdf` 實作：
+
+- 使用者輸入自己的持股（純個股、純 ETF 或混合）。
+- 把 ETF 拆成成分股（look-through），合併同一家公司的直接與間接曝險。
+- 計算集中度、ETF 重疊度、情境試算，並以圖表呈現。
+- 用生成式 AI 解釋結果、回答追問。**數字一律由程式計算，AI 只負責解釋。**
+
+## 2. 討論與決策紀錄（依時間）
+
+| # | 決策 | 理由 / 備註 |
+|---|------|-------------|
+| 1 | 範圍只做**台股與台灣上市櫃 ETF**，不碰國外市場 | 資料來源單純、可驗證 |
+| 2 | LLM **三家都支援**（Claude / OpenAI / Gemini），使用者可選 | 助教用自己的 key 跑，以環境變數提供 |
+| 3 | 以 **Colab** 繳交 | 過去作業都用 Colab |
+| 4 | 不限定標的，使用者自行輸入部位 | |
+| 5 | ETF 成分股取得流程：**使用者 CSV 覆蓋 → MoneyDJ 爬取 → 本地快照 → LLM 搜尋＋程式驗證** | LLM 搜尋結果必須附來源網址、能對應到台股代號、權重合計 ≤ 100.5% 才採用 |
+| 6 | 介面用 **Gradio**（不用 Streamlit） | Colab 內可直接 `share=True` 開啟 |
+| 7 | **HHI 只算已拆解部位**，並同時顯示涵蓋率 | 未拆解部分（期貨、現金等）不硬塞進集中度 |
+| 8 | Claude 開啟**拒答時的伺服器端 fallback** | `server-side-fallback-2026-07-01` + `fallbacks="default"` |
+| 9 | 模型可由使用者**從建議清單選或自行輸入** | Dropdown `allow_custom_value=True` |
+| 10 | 環境只裝在專案 `.venv`，**不影響全域** | 使用者要求 |
+| 11 | 回覆與提問一律用**繁體中文**；遇到值得討論的點要**先停下來討論** | 使用者要求 |
+| 12 | 每次 commit 前需經使用者同意 | |
+
+## 3. 架構
+
+```
+app.py                         Gradio 介面（python app.py 啟動）
+portfolio_checkup/
+  market_data.py   TWSE/TPEx OpenAPI 取股價、公司名、產業；失敗時讀 data/snapshots/securities.csv
+  etf_holdings.py  ETF 成分股：CSV 覆蓋 → MoneyDJ → 快照 → LLM fallback；from_raw 驗證
+  positions.py     讀持股 CSV、驗證（查無代號、股數錯誤、缺成本、重複合併）
+  exposure.py      核心計算：直接＋間接曝險、產業、集中度、情境、ETF 重疊
+  llm_tools.py     給 LLM 呼叫的 5 個工具（strict schema），記錄所有出現過的數字
+  llm_providers.py Claude / OpenAI / Gemini 三家的工具呼叫迴圈
+  assistant.py     系統提示、健檢報告、追問、數字核對（unverified_numbers）、ETF 搜尋 fallback
+  charts.py        Plotly 圖表（配色依 dataviz 規則）
+data/snapshots/    離線快照（證券清單、6 檔熱門 ETF 成分股）
+tests/             pytest，虛構市場（A/B/C 公司、ETF 甲乙丙）
+```
+
+### 計算定義（重要）
+
+- 間接曝險 = ETF 市值 × 該成分股權重；合併曝險 = 直接 + 間接。
+- 分母 = 投資組合總市值；ETF 只算一次；部分拆解的 ETF **不重新歸一化**，剩下的列為「未拆解部位」。
+- 非台股成分列為「非台股／其他」。
+- 集中度：已拆解公司曝險重新歸一化後算 HHI，有效持股數 = 1/HHI，另列前 1/5/10 大占比與涵蓋率。
+- ETF 重疊度 = Σ min(wA, wB)。
+
+### 資料來源
+
+- TWSE：`/v1/exchangeReport/STOCK_DAY_ALL`（收盤價，民國日期）、`/v1/opendata/t187ap03_L`（公司、產業別）。
+- TPEx：`/openapi/v1/tpex_mainboard_daily_close_quotes`、`/openapi/v1/mopsfin_t187ap03_O`。
+- MoneyDJ：`https://www.moneydj.com/ETF/X/Basic/Basic0007a.xdjhtm?etfid={code}.TW`，**要用 UTF-8 解碼**（requests 會誤判）；成分股約每週更新。
+- 每日快取在 `data/cache/YYYY-MM-DD/`（不進 git）。
+
+### LLM 設定
+
+| 供應商 | 預設模型 | 環境變數 | 模型覆寫 |
+|--------|----------|----------|----------|
+| Claude | `claude-opus-5-5`（effort medium） | `ANTHROPIC_API_KEY` | `ANTHROPIC_MODEL` |
+| OpenAI | `gpt-6.3-astra`（Responses API） | `OPENAI_API_KEY` | `OPENAI_MODEL` |
+| Gemini | `gemini-3.8-flash` | `GEMINI_API_KEY` 或 `GOOGLE_API_KEY` | `GEMINI_MODEL` |
+
+`app.py` 啟動時會讀專案根目錄的 `.env`（不進 git）。
+
+## 4. 環境與執行
+
+```bash
+python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
+.venv/bin/pip install -r requirements.txt
+# 若 cryptography 編譯失敗：.venv/bin/pip install --only-binary=cryptography "cryptography<47"
+.venv/bin/python -m pytest -q     # 目前 32 passed
+.venv/bin/python app.py           # GRADIO_SERVER_PORT=7861、GRADIO_SHARE=1 可選
+```
+
+- 瀏覽器截圖測試用 Playwright（只裝在 `.venv`，未列入 requirements），要用 `channel="chrome"`（系統 Chrome）；內建 chromium 在這台機器無法截圖，已刪除。
+- Gradio 6：`theme`/`css`/`js` 要傳給 `launch()`；介面強制淺色模式（圖表配色依白底設計）。
+
+## 5. 目前進度
+
+- [x] 資料層＋計算核心（commit 5000a6b）
+- [x] LLM 層：三家工具呼叫、報告、追問、數字核對（commit f9dd694）
+- [x] Gradio 介面＋圖表，瀏覽器實測過（本次 commit）
+- [ ] **Colab notebook**（原訂 12/20）← 下一步
+- [ ] 乾淨環境測試（Colab 從零安裝跑一次）
+- [ ] 真實 API 測試：使用者申請 key 後放 `.env`，實測報告與追問在畫面上的呈現
+- [ ] README／使用說明（12/21）
+
+### 已實測的數字（live 資料，2026-12-14 收盤）
+
+混合範例（2330×1000、2317×2000、0050×3000、0056×5000、00878×8000）：
+總市值 3,171,510；台積電曝險 69.55%（直接 2,050,000＋間接 155,828）；有效持股數 1.98；
+台積電 −10% 損失 220,583（6.96%）；半導體 −20% 損失 462,878（14.59%）；
+0050/006208 重疊 99.8%，0056/00878 重疊 52.16%。
+
+## 6. 待討論 / 注意事項
+
+- `AI_Project_Plan.pdf` 含學號與姓名，若要推到**公開** GitHub repo 需先處理。
+  這也影響 Colab 取得程式碼的方式（git clone 公開 repo vs. 上傳 zip vs. 私有 repo + token）。
+- 尚未有真實 API key，三家 LLM 只用 mock 測過工具迴圈。
+- `unverified_numbers` 是啟發式檢查，可能有誤報，畫面上以「數字核對提醒」呈現而非阻擋。
