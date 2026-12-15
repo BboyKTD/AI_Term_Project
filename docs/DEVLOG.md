@@ -28,6 +28,9 @@ AI 課程期末專案（**繳交期限 2026-12-21**），依 `AI_Project_Plan.pd
 | 10 | 環境只裝在專案 `.venv`，**不影響全域** | 使用者要求 |
 | 11 | 回覆與提問一律用**繁體中文**；遇到值得討論的點要**先停下來討論** | 使用者要求 |
 | 12 | 每次 commit 前需經使用者同意 | |
+| 13 | Colab 透過**公開 GitHub repo** 取得程式碼（notebook 第一格 git clone） | 使用者選擇；為此已用 git filter-repo 把 `AI_Project_Plan.pdf` 從歷史移除並加入 .gitignore（PDF 仍在本機），commit hash 因此改變 |
+| 14 | `gradio>=6.0`；pandas 2.x / 3.x 都支援 | `launch(css=, js=)` 是 Gradio 6 的寫法；Colab 可能預裝 pandas 2 |
+| 15 | API key 在 Colab 用 **Secrets**（`userdata.get`）讀入環境變數 | 沒 key 也能跑計算與圖表 |
 
 ## 3. 架構
 
@@ -86,11 +89,13 @@ python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
 
 ## 5. 目前進度
 
-- [x] 資料層＋計算核心（commit 5000a6b）
-- [x] LLM 層：三家工具呼叫、報告、追問、數字核對（commit f9dd694）
-- [x] Gradio 介面＋圖表，瀏覽器實測過（commit e0a4170）
-- [ ] **Colab notebook**（原訂 12/20）← 下一步
-- [ ] 乾淨環境測試（Colab 從零安裝跑一次）
+- [x] 資料層＋計算核心（commit fe4dfb4）
+- [x] LLM 層：三家工具呼叫、報告、追問、數字核對（commit b4f6142）
+- [x] Gradio 介面＋圖表，瀏覽器實測過（commit b14b56d）
+- [x] Colab notebook `AI_Term_Project_Colab.ipynb`：本機模擬執行過計算、圖表、情境格
+- [ ] **建立公開 GitHub repo 並 push**，再到 Colab 實際從 clone 開始跑一次 ← 下一步
+- [x] 乾淨環境測試（本機）：新 venv＋pandas 2.3.3 也是 32 passed、數字一致
+- [ ] 乾淨環境測試（Colab）
 - [ ] 真實 API 測試：使用者申請 key 後放 `.env`，實測報告與追問在畫面上的呈現
 - [ ] README／使用說明（12/21）
 
@@ -103,7 +108,7 @@ python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
 
 ## 6. 待討論 / 注意事項
 
-- `AI_Project_Plan.pdf` 含學號與姓名，若要推到**公開** GitHub repo 需先處理。
-  這也影響 Colab 取得程式碼的方式（git clone 公開 repo vs. 上傳 zip vs. 私有 repo + token）。
+- `AI_Project_Plan.pdf` 含學號與姓名：已從 git 歷史移除、列入 .gitignore，不會被 push。
+- notebook 的 `REPO_URL` 目前預設 `https://github.com/BboyKTD/AI_Term_Project.git`，repo 名稱若不同要改。
 - 尚未有真實 API key，三家 LLM 只用 mock 測過工具迴圈。
 - `unverified_numbers` 是啟發式檢查，可能有誤報，畫面上以「數字核對提醒」呈現而非阻擋。
