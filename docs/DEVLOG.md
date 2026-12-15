@@ -88,7 +88,7 @@ python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
 
 - [x] 資料層＋計算核心（commit 5000a6b）
 - [x] LLM 層：三家工具呼叫、報告、追問、數字核對（commit f9dd694）
-- [x] Gradio 介面＋圖表，瀏覽器實測過（本次 commit）
+- [x] Gradio 介面＋圖表，瀏覽器實測過（commit e0a4170）
 - [ ] **Colab notebook**（原訂 12/20）← 下一步
 - [ ] 乾淨環境測試（Colab 從零安裝跑一次）
 - [ ] 真實 API 測試：使用者申請 key 後放 `.env`，實測報告與追問在畫面上的呈現
