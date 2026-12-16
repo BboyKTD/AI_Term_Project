@@ -93,9 +93,10 @@ python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
 - [x] LLM 層：三家工具呼叫、報告、追問、數字核對（commit b4f6142）
 - [x] Gradio 介面＋圖表，瀏覽器實測過（commit b14b56d）
 - [x] Colab notebook `AI_Term_Project_Colab.ipynb`：本機模擬執行過計算、圖表、情境格
-- [ ] **建立公開 GitHub repo 並 push**，再到 Colab 實際從 clone 開始跑一次 ← 下一步
+- [x] 公開 GitHub repo：https://github.com/BboyKTD/AI_Term_Project（2026-12-16 push；第一次建成 SHA-256 無法 push，重建為 SHA-1）
+- [x] 模擬助教流程（本機）：匿名 clone → 新 venv 安裝 → 32 passed → notebook 全部格子執行、Gradio 回應 HTTP 200
 - [x] 乾淨環境測試（本機）：新 venv＋pandas 2.3.3 也是 32 passed、數字一致
-- [ ] 乾淨環境測試（Colab）
+- [ ] **在真正的 Colab 開 notebook 跑一次**（需使用者操作：GitHub 上開 .ipynb → Open in Colab，或 Colab「檔案 → 開啟筆記本 → GitHub」）← 下一步
 - [ ] 真實 API 測試：使用者申請 key 後放 `.env`，實測報告與追問在畫面上的呈現
 - [ ] README／使用說明（12/21）
 
@@ -109,6 +110,8 @@ python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
 ## 6. 待討論 / 注意事項
 
 - `AI_Project_Plan.pdf` 含學號與姓名：已從 git 歷史移除、列入 .gitignore，不會被 push。
-- notebook 的 `REPO_URL` 目前預設 `https://github.com/BboyKTD/AI_Term_Project.git`，repo 名稱若不同要改。
+- notebook 的 `REPO_URL` = `https://github.com/BboyKTD/AI_Term_Project.git`。
+- GitHub repo 必須是 SHA-1 格式（SHA-256 repo 無法接受本機 push）。
+- 原始（含 PDF）repo 備份曾放在 scratchpad 的 repo-backup.git，session 結束可能被清掉。
 - 尚未有真實 API key，三家 LLM 只用 mock 測過工具迴圈。
 - `unverified_numbers` 是啟發式檢查，可能有誤報，畫面上以「數字核對提醒」呈現而非阻擋。
