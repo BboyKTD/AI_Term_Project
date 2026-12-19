@@ -31,6 +31,7 @@ AI 課程期末專案（**繳交期限 2026-12-21**），依 `AI_Project_Plan.pd
 | 13 | Colab 透過**公開 GitHub repo** 取得程式碼（notebook 第一格 git clone） | 使用者選擇；為此已用 git filter-repo 把 `AI_Project_Plan.pdf` 從歷史移除並加入 .gitignore（PDF 仍在本機），commit hash 因此改變 |
 | 14 | `gradio>=6.0`；pandas 2.x / 3.x 都支援 | `launch(css=, js=)` 是 Gradio 6 的寫法；Colab 可能預裝 pandas 2 |
 | 15 | API key 在 Colab 用 **Secrets**（`userdata.get`）讀入環境變數 | 沒 key 也能跑計算與圖表 |
+| 16 | Colab Secret 名稱接受別名（`OpenAI`、`Claude`、`Gemini` 等，見 notebook 的 `SECRET_ALIASES`）；第一格若專案已存在就 `git pull` | 2026-12-19 使用者實測：Secret 取名 `OpenAI` 讀不到 |
 
 ## 3. 架構
 
