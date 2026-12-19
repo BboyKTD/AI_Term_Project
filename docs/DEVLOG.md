@@ -34,6 +34,11 @@ AI 課程期末專案（**繳交期限 2026-12-21**），依 `AI_Project_Plan.pd
 | 16 | Colab Secret 名稱接受別名（`OpenAI`、`Claude`、`Gemini` 等，見 notebook 的 `SECRET_ALIASES`）；第一格若專案已存在就 `git pull` | 2026-12-19 使用者實測：Secret 取名 `OpenAI` 讀不到 |
 | 17 | **近期動態**：AI 分頁勾選「報告加入近期動態」後，用網路搜尋整理前 5 大公司、前 3 大產業近 30 天消息，附來源連結，另立段落標示「未經程式驗證」，不進數字核對 | 使用者希望有 key 時能用最新資料；呼應計畫書「LLM 搜尋最近資料」 |
 | 18 | **成分股更新由使用者決定**：資料超過 14 天、沒日期或來自快照時，「資料狀態」分頁提示天數並提供按鈕；AI 搜尋結果需驗證通過、日期較新、台股涵蓋率不少於原資料 5 個百分點以上才替換，否則保留原資料 | 使用者提議：間隔不久就不必更新，讓使用者自己選；14 天是因 MoneyDJ 平常就落後 7～10 天 |
+| 19 | **CSV 範本**（含 BOM，Excel 開啟不亂碼）；讀檔自動辨識 UTF-8／Big5；代號被 Excel 去掉開頭 0 時自動補回並提醒 | 使用者提問是否提供範例檔；檢查時發現 Windows Excel 存 CSV 預設 Big5、會把 0050 存成 50 |
+| 20 | **健檢警示**（`health.py`）：單一公司 ≥10% 注意／≥20% 警示（參考國內股票型基金單一公司上限 10%）、產業 ≥30%／≥50%、有效持股數 <10／<5、ETF 重疊 ≥40%／≥70%、隱藏曝險、槓桿反向 ETF、未拆解 ≥10%；放第一個分頁並寫入 AI 摘要 | 使用者選擇四項擴充全做（12/19） |
+| 21 | **與大盤比較**（`benchmark.py`）：以 0050 權重近似大盤，兩邊都以已拆解台股部位歸一化，差異以百分點表示；產業警示附大盤比重，比重接近大盤時說明「反映台股本身結構」 | 0050 中半導體約 71%、台積電約 60%，只持有 0050 也會觸發警示，需說明 |
+| 22 | **調整模擬**（`whatif.py`）：編輯調整後持股或「等值換股」（依收盤價、無條件捨去整股），比較前後指標、警示數與主要公司曝險 | 不計手續費稅費；只比較結構、不給建議 |
+| 23 | **AI 正確性評估**（`evaluation.py`）：快照資料＋14 題（事實、來源、情境、健檢、4 題規則），自動評數字命中、可疑數字、規則遵守，輸出 CSV＋Markdown；notebook 附錄 A 可直接跑 | 為報告提供「AI 可靠度」證據；需使用者用真 key 在 Colab 執行 |
 
 ## 3. 架構
 
@@ -48,6 +53,12 @@ portfolio_checkup/
   llm_providers.py Claude / OpenAI / Gemini 三家的工具呼叫迴圈
   assistant.py     系統提示、健檢報告、追問、數字核對（unverified_numbers）、ETF 搜尋 fallback
   charts.py        Plotly 圖表（配色依 dataviz 規則）
+  csv_io.py        使用者 CSV：UTF-8／Big5 自動辨識、補回開頭 0
+  health.py        健檢警示（門檻與說明）
+  benchmark.py     與大盤（0050 權重）比較
+  whatif.py        調整模擬、等值換股
+  evaluation.py    AI 回答正確性評估（python -m portfolio_checkup.evaluation --provider OpenAI）
+templates/         使用者下載用的 CSV 範本
 data/snapshots/    離線快照（證券清單、6 檔熱門 ETF 成分股）
 tests/             pytest，虛構市場（A/B/C 公司、ETF 甲乙丙）
 ```
@@ -83,7 +94,7 @@ tests/             pytest，虛構市場（A/B/C 公司、ETF 甲乙丙）
 python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
 .venv/bin/pip install -r requirements.txt
 # 若 cryptography 編譯失敗：.venv/bin/pip install --only-binary=cryptography "cryptography<47"
-.venv/bin/python -m pytest -q     # 目前 41 passed
+.venv/bin/python -m pytest -q     # 目前 59 passed
 .venv/bin/python app.py           # GRADIO_SERVER_PORT=7861、GRADIO_SHARE=1 可選
 ```
 
@@ -100,7 +111,8 @@ python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
 - [x] 模擬助教流程（本機）：匿名 clone → 新 venv 安裝 → 32 passed → notebook 全部格子執行、Gradio 回應 HTTP 200
 - [x] 乾淨環境測試（本機）：新 venv＋pandas 2.3.3 也是 32 passed、數字一致
 - [x] 近期動態＋成分股更新功能（2026-12-19；41 tests passed，假 LLM 走過完整流程）
-- [ ] **在真正的 Colab 開 notebook 跑一次**（需使用者操作：GitHub 上開 .ipynb → Open in Colab，或 Colab「檔案 → 開啟筆記本 → GitHub」）← 下一步
+- [x] CSV 範本與編碼、健檢警示、與大盤比較、調整模擬、AI 評估腳本（2026-12-19；59 tests passed，瀏覽器截圖確認）
+- [ ] **在真正的 Colab 開 notebook 跑一次，並執行附錄 A 的 AI 評估**（結果寫進 README）（需使用者操作：GitHub 上開 .ipynb → Open in Colab，或 Colab「檔案 → 開啟筆記本 → GitHub」）← 下一步
 - [ ] 真實 API 測試：使用者申請 key 後放 `.env`，實測報告與追問在畫面上的呈現
 - [ ] README／使用說明（12/21）
 
