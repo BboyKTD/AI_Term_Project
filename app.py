@@ -9,7 +9,8 @@ import gradio as gr
 import pandas as pd
 
 from portfolio_checkup import charts
-from portfolio_checkup.assistant import ask, generate_report, make_llm_fallback, unverified_numbers
+from portfolio_checkup.assistant import (NEWS_HEADER, STALE_DAYS, ask, generate_report, make_llm_fallback,
+                                         recent_news, refresh_holdings, stale_etfs, unverified_numbers)
 from portfolio_checkup.etf_holdings import HoldingsProvider, HoldingsValidationError, read_holdings_csv
 from portfolio_checkup.exposure import analyze, company_sources, etf_overlap, scenario_company, scenario_industry
 from portfolio_checkup.llm_providers import PROVIDERS, SUGGESTED_MODELS, available_providers, get_provider
@@ -182,15 +183,36 @@ def run_analysis(table, etf_file, use_llm_search, provider_name, model):
 
     if positions.empty:
         messages.append("- 沒有可分析的持股，請確認代號與股數")
-        no_company = gr.update(choices=[], value=None)
-        return ["\n".join(messages), "", None, None, None, None, no_company, None, None, None, None, None, None]
+        return ["\n".join(messages), "", None, None, None, None, gr.update(choices=[], value=None),
+                None, None, None, None, None, "", gr.update(visible=False), None]
 
     holdings = {c: provider.get(c) for c in positions["code"] if MARKET.get(c)["is_etf"]}
+    return _analysis_outputs(positions, holdings, provider, messages)
+
+
+def _stale_outputs(holdings: dict):
+    stale = stale_etfs(holdings)
+    if not stale:
+        md = f"所有 ETF 的成分股資料都在 {STALE_DAYS} 天內。" if any(holdings.values()) else ""
+        return md, gr.update(visible=False)
+    lines = "\n".join(f"- {s['code']} {MARKET.get(s['code'])['name']}："
+                      f"{s['as_of'] or '日期不明'}，{s['reason']}" for s in stale)
+    has_key = bool(available_providers())
+    md = (f"**{len(stale)} 檔 ETF 的成分股資料偏舊**（超過 {STALE_DAYS} 天、沒有日期或來自本機快照）：\n{lines}\n\n"
+          "可以用 AI 網路搜尋投信公告的較新資料。程式驗證通過、而且日期確實較新才會替換，否則保留原資料。"
+          "每檔約一次搜尋費用。" + ("" if has_key else "\n\n（需要先設定 API key 才能使用）"))
+    return md, gr.update(visible=True, interactive=has_key)
+
+
+def _analysis_outputs(positions, holdings, provider, messages):
     a = analyze(positions, MARKET, holdings)
-    tools = PortfolioTools(a, MARKET, provider.get)
+    tools = PortfolioTools(a, MARKET, lambda c: holdings[c] if c in holdings else provider.get(c))
     overlap_fig, overlap_df = overlap_outputs(holdings)
     company_choices = [f"{r['name']}（{r['code']}）" for _, r in a.companies.iterrows()]
-    state = {"analysis": a, "tools": tools}
+    stale_md, refresh_btn = _stale_outputs(holdings)
+    if stale_etfs(holdings):
+        messages = messages + [f"- 提醒：有 ETF 成分股資料超過 {STALE_DAYS} 天，可到「資料狀態」分頁用 AI 搜尋更新"]
+    state = {"analysis": a, "tools": tools, "positions": positions, "holdings": holdings, "provider": provider}
     status = "\n".join(messages) if messages else f"分析完成（資料來源：{MARKET.source}）"
     return [
         status, kpi_html(a),
@@ -199,9 +221,30 @@ def run_analysis(table, etf_file, use_llm_search, provider_name, model):
         gr.update(choices=company_choices, value=company_choices[0] if company_choices else None),
         charts.industry_bar(a), industries_table(a),
         overlap_fig, overlap_df,
-        etf_status_table(a),
+        etf_status_table(a), stale_md, refresh_btn,
         state,
     ]
+
+
+def refresh_stale(state, provider_name, model):
+    """對偏舊的 ETF 用 LLM 搜尋較新的成分股，驗證通過才替換，然後重新分析。"""
+    n_outputs = 15
+    if not state:
+        return ["請先完成分析"] + [gr.update()] * (n_outputs - 1)
+    try:
+        llm = _provider(provider_name, model)
+    except RuntimeError as e:
+        return [f"- 錯誤：{e}"] + [gr.update()] * (n_outputs - 1)
+    holdings = dict(state["holdings"])
+    messages = []
+    for s in stale_etfs(holdings):
+        new, reason = refresh_holdings(llm, s["code"], holdings[s["code"]], MARKET)
+        if new is not None:
+            holdings[s["code"]] = new
+        messages.append(f"- {s['code']} {MARKET.get(s['code'])['name']}：{reason}")
+    if not messages:
+        messages.append("- 沒有需要更新的 ETF")
+    return _analysis_outputs(state["positions"], holdings, state["provider"], ["**成分股更新結果**"] + messages)
 
 
 def _code_from_choice(choice: str) -> str:
@@ -254,14 +297,21 @@ def _render_ai(result, tools: PortfolioTools) -> str:
     return text + f"\n\n<sub>由 {result.provider}（{result.model}）產生</sub>"
 
 
-def ai_report(state, provider_name, model):
+def ai_report(state, provider_name, model, include_news=False):
     if not state:
         return "請先完成分析"
     try:
-        result = generate_report(_provider(provider_name, model), state["tools"])
+        llm = _provider(provider_name, model)
+        text = _render_ai(generate_report(llm, state["tools"]), state["tools"])
     except Exception as e:  # noqa: BLE001 — 外部 API 失敗時顯示原因即可
         return f"AI 產生失敗：{e}"
-    return _render_ai(result, state["tools"])
+    if include_news:
+        try:  # 近期動態放在數字核對之後，避免新聞裡的數字被誤判
+            news = recent_news(llm, state["analysis"])
+        except Exception as e:  # noqa: BLE001
+            news = f"近期動態搜尋失敗：{e}"
+        text += f"\n\n---\n\n{NEWS_HEADER}\n\n{news}\n\n<sub>以上內容來自網路搜尋，請以原始來源為準</sub>"
+    return text
 
 
 def ai_chat(message, history, state, provider_name, model):
@@ -341,10 +391,14 @@ def create_app() -> gr.Blocks:
                 sc_plot = gr.Plot(show_label=False)
             with gr.Tab("資料狀態"):
                 etf_status_df = gr.Dataframe(label="ETF 持股資料來源與拆解範圍", interactive=False, wrap=True)
+                stale_md = gr.Markdown()
+                refresh_btn = gr.Button("用 AI 搜尋較新的成分股（會產生 API 費用）", visible=False)
                 gr.Markdown("股價與產業：證交所／櫃買中心 OpenAPI。ETF 持股：MoneyDJ 持股明細（每週更新，日期可能晚於股價），"
                             "取得不到時依序使用本機快照、LLM 搜尋。ETF 權重乘上市價為近似曝險，第一版不推估衍生工具。")
             with gr.Tab("AI 健檢與問答"):
-                report_btn = gr.Button("產生 AI 健檢摘要", variant="primary")
+                with gr.Row():
+                    report_btn = gr.Button("產生 AI 健檢摘要", variant="primary", scale=2)
+                    news_cb = gr.Checkbox(value=False, label="報告加入近期動態（網路搜尋，會產生費用、較慢）", scale=3)
                 report_md = gr.Markdown()
                 chatbot = gr.Chatbot(label="追問（例如：台積電的曝險從哪裡來？半導體跌 20% 會怎樣？）", height=420)
                 with gr.Row():
@@ -353,16 +407,17 @@ def create_app() -> gr.Blocks:
 
         pos_file.change(load_positions_file, pos_file, table)
         provider_dd.change(update_models, provider_dd, model_dd)
-        run_btn.click(
-            run_analysis, [table, etf_file, use_search, provider_dd, model_dd],
-            [status, kpis, alloc_plot, pos_df, company_plot, companies_df, company_dd,
-             industry_plot, industries_df, overlap_plot, overlap_df, etf_status_df, state],
-        ).then(scenario_targets, [state, sc_type], sc_target).then(
-            show_company_sources, [state, company_dd], company_src_df)
+        analysis_outputs = [status, kpis, alloc_plot, pos_df, company_plot, companies_df, company_dd,
+                            industry_plot, industries_df, overlap_plot, overlap_df, etf_status_df,
+                            stale_md, refresh_btn, state]
+        for trigger, fn, inputs in ((run_btn.click, run_analysis, [table, etf_file, use_search, provider_dd, model_dd]),
+                                    (refresh_btn.click, refresh_stale, [state, provider_dd, model_dd])):
+            trigger(fn, inputs, analysis_outputs).then(scenario_targets, [state, sc_type], sc_target).then(
+                show_company_sources, [state, company_dd], company_src_df)
         company_dd.change(show_company_sources, [state, company_dd], company_src_df)
         sc_type.change(scenario_targets, [state, sc_type], sc_target)
         sc_btn.click(run_scenario_ui, [state, sc_type, sc_target, sc_drop], [sc_md, sc_plot])
-        report_btn.click(ai_report, [state, provider_dd, model_dd], report_md)
+        report_btn.click(ai_report, [state, provider_dd, model_dd, news_cb], report_md)
         for trigger in (question.submit, ask_btn.click):
             trigger(ai_chat, [question, chatbot, state, provider_dd, model_dd], [question, chatbot])
     return demo

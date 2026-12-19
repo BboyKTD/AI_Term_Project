@@ -1,7 +1,7 @@
 # 開發紀錄與交接文件（投資組合健檢助手）
 
 > 這份文件給「接手的人」或「新的 Claude Code session」讀，讀完就能接續開發。
-> 每完成一個階段請更新「目前進度」與「討論與決策紀錄」。最後更新：2026-12-15。
+> 每完成一個階段請更新「目前進度」與「討論與決策紀錄」。最後更新：2026-12-19。
 
 ## 1. 專案目標
 
@@ -32,6 +32,8 @@ AI 課程期末專案（**繳交期限 2026-12-21**），依 `AI_Project_Plan.pd
 | 14 | `gradio>=6.0`；pandas 2.x / 3.x 都支援 | `launch(css=, js=)` 是 Gradio 6 的寫法；Colab 可能預裝 pandas 2 |
 | 15 | API key 在 Colab 用 **Secrets**（`userdata.get`）讀入環境變數 | 沒 key 也能跑計算與圖表 |
 | 16 | Colab Secret 名稱接受別名（`OpenAI`、`Claude`、`Gemini` 等，見 notebook 的 `SECRET_ALIASES`）；第一格若專案已存在就 `git pull` | 2026-12-19 使用者實測：Secret 取名 `OpenAI` 讀不到 |
+| 17 | **近期動態**：AI 分頁勾選「報告加入近期動態」後，用網路搜尋整理前 5 大公司、前 3 大產業近 30 天消息，附來源連結，另立段落標示「未經程式驗證」，不進數字核對 | 使用者希望有 key 時能用最新資料；呼應計畫書「LLM 搜尋最近資料」 |
+| 18 | **成分股更新由使用者決定**：資料超過 14 天、沒日期或來自快照時，「資料狀態」分頁提示天數並提供按鈕；AI 搜尋結果需驗證通過、日期較新、台股涵蓋率不少於原資料 5 個百分點以上才替換，否則保留原資料 | 使用者提議：間隔不久就不必更新，讓使用者自己選；14 天是因 MoneyDJ 平常就落後 7～10 天 |
 
 ## 3. 架構
 
@@ -81,7 +83,7 @@ tests/             pytest，虛構市場（A/B/C 公司、ETF 甲乙丙）
 python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
 .venv/bin/pip install -r requirements.txt
 # 若 cryptography 編譯失敗：.venv/bin/pip install --only-binary=cryptography "cryptography<47"
-.venv/bin/python -m pytest -q     # 目前 32 passed
+.venv/bin/python -m pytest -q     # 目前 41 passed
 .venv/bin/python app.py           # GRADIO_SERVER_PORT=7861、GRADIO_SHARE=1 可選
 ```
 
@@ -97,6 +99,7 @@ python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
 - [x] 公開 GitHub repo：https://github.com/BboyKTD/AI_Term_Project（2026-12-16 push；第一次建成 SHA-256 無法 push，重建為 SHA-1）
 - [x] 模擬助教流程（本機）：匿名 clone → 新 venv 安裝 → 32 passed → notebook 全部格子執行、Gradio 回應 HTTP 200
 - [x] 乾淨環境測試（本機）：新 venv＋pandas 2.3.3 也是 32 passed、數字一致
+- [x] 近期動態＋成分股更新功能（2026-12-19；41 tests passed，假 LLM 走過完整流程）
 - [ ] **在真正的 Colab 開 notebook 跑一次**（需使用者操作：GitHub 上開 .ipynb → Open in Colab，或 Colab「檔案 → 開啟筆記本 → GitHub」）← 下一步
 - [ ] 真實 API 測試：使用者申請 key 後放 `.env`，實測報告與追問在畫面上的呈現
 - [ ] README／使用說明（12/21）

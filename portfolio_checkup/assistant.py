@@ -116,3 +116,81 @@ def make_llm_fallback(provider: Provider):
         text = provider.web_search(ETF_SEARCH_PROMPT.format(code=etf_code, name=info.get("name", "")))
         return parse_search_result(etf_code, text, market, provider.label)
     return fallback
+
+
+# ---------- 近期動態（網路搜尋） ----------
+
+NEWS_PROMPT = """今天是 {today}。請上網搜尋下列台灣上市櫃公司與產業最近約 30 天內的重要動態：
+公司：{companies}
+產業：{industries}
+
+用繁體中文、Markdown 條列輸出，每家公司或產業 1～2 點，每點包含：日期、一句話重點、來源連結（Markdown 連結格式）。
+規則：
+1. 只寫來源上實際報導的事件（例如財報、法說會、重大訊息、產業政策），找不到就寫「近期無重大消息」，不要編造。
+2. 不預測股價、不給買賣建議、不評論這個投資組合。
+3. 不要寫開場白或結語，總長度控制在 350 字以內。"""
+
+NEWS_HEADER = "## 近期動態（網路搜尋結果，未經程式驗證）"
+
+
+def recent_news(provider: Provider, analysis, top_companies: int = 5, top_industries: int = 3,
+                today: dt.date | None = None) -> str:
+    """以網路搜尋整理曝險最大公司與產業的近期動態。回傳 Markdown。"""
+    from .exposure import OTHER_INDUSTRY, UNDECOMPOSED_INDUSTRY
+    companies = analysis.companies.head(top_companies)
+    industries = [i for i in analysis.industries["industry"]
+                  if i not in (OTHER_INDUSTRY, UNDECOMPOSED_INDUSTRY)][:top_industries]
+    if companies.empty:
+        return "沒有可查詢的公司。"
+    prompt = NEWS_PROMPT.format(
+        today=(today or taipei_today()).isoformat(),
+        companies="、".join(f"{r['name']}（{r['code']}）" for _, r in companies.iterrows()),
+        industries="、".join(industries) or "（無）")
+    return provider.web_search(prompt).strip()
+
+
+# ---------- ETF 成分股資料新舊與更新 ----------
+
+STALE_DAYS = 14  # MoneyDJ 平常就落後 7～10 天，超過 14 天才提示
+
+
+def taipei_today() -> dt.date:
+    from zoneinfo import ZoneInfo
+    return dt.datetime.now(ZoneInfo("Asia/Taipei")).date()
+
+
+def stale_etfs(holdings: dict, today: dt.date | None = None, threshold: int = STALE_DAYS) -> list[dict]:
+    """列出成分股資料偏舊、沒有日期或來自本機快照的 ETF。使用者上傳的 CSV 不列入。"""
+    today = today or taipei_today()
+    rows = []
+    for code, h in holdings.items():
+        if h is None or h.source.startswith("使用者"):
+            continue
+        days = (today - h.as_of).days if h.as_of else None
+        snapshot = "快照" in h.source
+        if days is None or days > threshold or snapshot:
+            reason = "沒有資料日期" if days is None else (f"資料已 {days} 天" + ("（本機快照）" if snapshot else ""))
+            rows.append({"code": code, "as_of": h.as_of, "days": days, "reason": reason})
+    return rows
+
+
+def refresh_holdings(provider: Provider, etf_code: str, current: EtfHoldings | None,
+                     market: MarketData) -> tuple[EtfHoldings | None, str]:
+    """用 LLM 搜尋較新的成分股。只有驗證通過、日期較新、且台股持股涵蓋率沒有明顯變少時才採用。"""
+    try:
+        text = provider.web_search(ETF_SEARCH_PROMPT.format(code=etf_code, name=(market.get(etf_code) or {}).get("name", "")))
+        new = parse_search_result(etf_code, text, market, provider.label)
+    except HoldingsValidationError as e:
+        return None, f"驗證未通過（{e}），保留原資料"
+    except Exception as e:  # noqa: BLE001 — 外部 API 失敗
+        return None, f"搜尋失敗（{e}），保留原資料"
+    if new is None:
+        return None, "找不到可信來源，保留原資料"
+    if new.as_of is None:
+        return None, "搜尋結果沒有資料日期，無法確認是否較新，保留原資料"
+    if current is not None and current.as_of is not None and new.as_of <= current.as_of:
+        return None, f"搜尋到的資料（{new.as_of}）沒有比原資料（{current.as_of}）新，保留原資料"
+    if current is not None and new.stock_weight < current.stock_weight - 0.05:
+        return None, (f"搜尋結果只涵蓋 {new.stock_weight:.1%} 台股持股（原資料 {current.stock_weight:.1%}），"
+                      "可能只抓到前幾大持股，保留原資料")
+    return new, f"已更新為 {new.as_of} 的資料（{new.stock_weight:.1%} 台股持股）"
