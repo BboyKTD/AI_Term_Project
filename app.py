@@ -142,7 +142,11 @@ def overlap_outputs(holdings: dict):
 def load_positions_file(file):
     if file is None:
         return gr.update()
-    df = read_positions_csv(file)
+    try:
+        df = read_positions_csv(file)
+    except (ValueError, UnicodeDecodeError) as e:
+        gr.Warning(f"持股 CSV 讀取失敗：{e}")
+        return gr.update()
     cols = [c for c in ("code", "shares", "avg_cost") if c in df.columns]
     return df[cols].rename(columns=dict(zip(("code", "shares", "avg_cost"), POSITION_HEADERS)))
 
@@ -178,7 +182,7 @@ def run_analysis(table, etf_file, use_llm_search, provider_name, model):
     if etf_file is not None:
         try:
             provider.add_overrides(read_holdings_csv(etf_file, MARKET))
-        except HoldingsValidationError as e:
+        except (HoldingsValidationError, ValueError) as e:
             messages.append(f"- 錯誤：ETF 持股 CSV 無法使用（{e}）")
 
     if positions.empty:
@@ -347,6 +351,16 @@ def create_app() -> gr.Blocks:
                                      datatype=["str", "number", "number"], column_count=3, interactive=True,
                                      label="持股（代號、股數、平均成本；可直接編輯或新增列）")
                 with gr.Accordion("匯入 CSV（持股清單、ETF 持股覆蓋）", open=False):
+                    gr.Markdown(
+                        "下載範本、用 Excel 填寫後上傳。UTF-8 與 Big5 編碼都可以；若 Excel 把 0050 存成 50，程式會自動補回。\n"
+                        "- **持股範本**：每列一檔，欄位為代號、股數、平均成本（平均成本可留空，留空就不計算損益）。\n"
+                        "- **ETF 持股覆蓋範本**（選用）：想用自己的成分股資料取代網路資料時使用。每列是一檔成分股，"
+                        "權重填百分比，股票代號可留空（會用名稱對應）；範本中的 00999 是示意代號，請換成要覆蓋的 ETF。")
+                    with gr.Row():
+                        gr.DownloadButton("下載持股範本", value=str(ROOT / "templates" / "positions_template.csv"),
+                                          size="sm")
+                        gr.DownloadButton("下載 ETF 持股覆蓋範本",
+                                          value=str(ROOT / "templates" / "etf_holdings_template.csv"), size="sm")
                     with gr.Row():
                         pos_file = gr.File(label="持股 CSV（欄位：代號, 股數, 平均成本）", file_types=[".csv"],
                                            type="filepath")

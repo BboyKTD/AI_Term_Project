@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from .csv_io import read_csv_auto, restore_leading_zeros
 from .market_data import MarketData
 
 _ALIASES = {
@@ -32,7 +33,7 @@ def _normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def read_positions_csv(file) -> pd.DataFrame:
-    return _normalize_columns(pd.read_csv(file, dtype=str))
+    return _normalize_columns(read_csv_auto(file, dtype=str))
 
 
 def validate_positions(raw: pd.DataFrame, market: MarketData) -> tuple[pd.DataFrame, list[Issue]]:
@@ -51,6 +52,9 @@ def validate_positions(raw: pd.DataFrame, market: MarketData) -> tuple[pd.DataFr
         code = str(r["code"]).strip().upper() if pd.notna(r["code"]) else ""
         if not code:
             continue
+        code, fixed = restore_leading_zeros(code, market)
+        if fixed:
+            issues.append(Issue("warning", code, f"代號 {str(r['code']).strip()} 已視為 {code}（Excel 可能去掉了開頭的 0）"))
         if not market.has(code):
             issues.append(Issue("error", code, "查無此代號（僅支援台灣上市櫃股票與 ETF）"))
             continue

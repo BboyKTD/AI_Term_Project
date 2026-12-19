@@ -15,6 +15,7 @@ from typing import Callable
 import pandas as pd
 import requests
 
+from .csv_io import read_csv_auto, restore_leading_zeros
 from .market_data import CACHE_DIR, SNAPSHOT_DIR, MarketData
 
 MONEYDJ_URL = "https://www.moneydj.com/ETF/X/Basic/Basic0007a.xdjhtm?etfid={code}.TW"
@@ -142,7 +143,7 @@ def _rename_aliases(df: pd.DataFrame) -> pd.DataFrame:
 
 def read_holdings_csv(file, market: MarketData, default_etf: str | None = None) -> dict[str, EtfHoldings]:
     """使用者上傳的持股 CSV。可含多檔 ETF（etf_code 欄）；權重合計 > 1.5 視為百分比。"""
-    df = _rename_aliases(pd.read_csv(file, dtype=str))
+    df = _rename_aliases(read_csv_auto(file, dtype=str))
     if "etf_code" not in df.columns:
         if not default_etf:
             raise HoldingsValidationError("CSV 缺少 ETF 代號欄位（etf_code / ETF代號）")
@@ -150,6 +151,9 @@ def read_holdings_csv(file, market: MarketData, default_etf: str | None = None) 
     if "name" not in df.columns or "weight" not in df.columns:
         raise HoldingsValidationError("CSV 至少需要名稱（name）與權重（weight）欄位")
 
+    df["etf_code"] = df["etf_code"].astype(str).str.strip().map(lambda c: restore_leading_zeros(c, market)[0])
+    if "code" in df.columns:
+        df["code"] = df["code"].map(lambda c: restore_leading_zeros(str(c).strip(), market)[0] if pd.notna(c) else None)
     result = {}
     for etf_code, g in df.groupby("etf_code"):
         g = g.copy()
