@@ -49,17 +49,25 @@ def ask(provider: Provider, tools: PortfolioTools, history: list[dict], question
 
 
 _NUMBER = re.compile(r"(?<![\d./-])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\s*(%|％|億|萬|元)?")
-_DATE = re.compile(r"\d{4}[-/年]\d{1,2}(?:[-/月]\d{1,2})?|\d{1,2}/\d{1,2}")
+_WAN_YUAN = re.compile(r"(\d+)\s*萬\s*(\d{1,4}|\d,\d{3})\s*元")  # 「46 萬 2,878 元」
+_DATE = re.compile(r"\d{4}\s*[-/年]\s*\d{1,2}(?:\s*[-/月]\s*\d{1,2}\s*日?)?|\d{1,2}\s*月\s*\d{1,2}\s*日|\d{1,2}/\d{1,2}")
 
 
-def unverified_numbers(text: str, known: set[float], codes: set[str] = frozenset()) -> list[str]:
-    """找出回答中無法對應到程式計算結果的數字。屬於提示性質的啟發式檢查。"""
+def unverified_numbers(text: str, known: set[float], codes: set[str] = frozenset(),
+                       names: set[str] = frozenset()) -> list[str]:
+    """找出回答中無法對應到程式計算結果的數字。屬於提示性質的啟發式檢查。
+    names：含數字的證券名稱（例如「元大台灣50」），比對前先移除，避免把名稱裡的 50 當成數字。"""
     pool = {abs(k) for k in known}
+    for name in sorted(names, key=len, reverse=True):
+        text = text.replace(name, " ")
+    text = _WAN_YUAN.sub(lambda m: f"{int(m.group(1)) * 10000 + int(m.group(2).replace(',', '')):,} 元", text)
     flagged = []
     for m in _NUMBER.finditer(_DATE.sub(" ", text)):
         whole, frac, unit = m.group(1), m.group(2), m.group(3)
-        if unit is None and frac is None and (whole in codes or int(whole.replace(",", "")) <= 10):
-            continue  # 證券代號，或檔數、名次等小整數
+        if frac is None and whole in codes:
+            continue  # 證券代號（「0056 元大高股息」的「元」是名稱，不是金額單位）
+        if unit is None and frac is None and int(whole.replace(",", "")) <= 10:
+            continue  # 檔數、名次等小整數
         value = float(whole.replace(",", "") + (f".{frac}" if frac else ""))
         value *= {"萬": 1e4, "億": 1e8}.get(unit, 1)
         rel = 0.02 if unit in ("萬", "億") else 0.005

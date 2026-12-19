@@ -166,6 +166,10 @@ class MarketData:
             return None
         return self.securities.loc[code].to_dict()
 
+    def digit_names(self) -> set[str]:
+        """名稱中含有數字的證券（例如元大台灣50），供數字核對時排除。"""
+        return {n for n in self.securities["name"].astype(str) if any(ch.isdigit() for ch in n)} | {"台灣50", "台灣 50"}
+
     def code_for_name(self, name: str) -> str | None:
         return self._name_to_code.get(name.strip())
 

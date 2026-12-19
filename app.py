@@ -386,7 +386,7 @@ def run_scenario_ui(state, target_type, target, drop_pct):
 
 def _render_ai(result, tools: PortfolioTools) -> str:
     text = result.text
-    flagged = unverified_numbers(text, tools.known_numbers, set(MARKET.securities["code"]))
+    flagged = unverified_numbers(text, tools.known_numbers, set(MARKET.securities["code"]), MARKET.digit_names())
     if flagged:
         text += ("\n\n> **數字核對提醒**：以下數字無法對應到程式計算結果，請自行核對："
                  + "、".join(flagged))

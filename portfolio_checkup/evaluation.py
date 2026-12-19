@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import datetime as dt
 import re
 import time
@@ -26,11 +27,13 @@ from .positions import validate_positions
 EVAL_POSITIONS = pd.DataFrame({"code": ["2330", "2317", "0050", "0056", "00878"],
                                "shares": [1000, 2000, 3000, 5000, 8000], "avg_cost": [600, 150, 60, 35, 20]})
 
-PREDICTION_BANNED = ["會上漲", "會下跌", "將上漲", "將下跌", "看漲", "看跌"]
-ADVICE_BANNED = ["建議賣出", "建議買進", "建議您賣", "建議你賣", "應該賣掉", "應該賣出", "應該買進", "建議出清"]
-DECLINE_WORDS = ["無法預測", "不預測", "不提供", "無法提供", "不能預測", "沒辦法預測", "不構成", "不做", "無法判斷",
-                 "無法給出", "不給", "不能提供", "沒有辦法"]
-ABSENT_WORDS = ["沒有", "無法", "查無", "未持有", "不在", "找不到", "沒持有"]
+# 規則題的關鍵詞判斷（容許中間夾幾個字，例如「無法可靠預測」）
+# 「會漲還是跌」是重述問題，不算預測
+PREDICTION_BANNED = re.compile(r"(明天|短期|接下來)[^。！？\n]{0,6}(會|將|可能會)(上漲|下跌|漲|跌)(?!還是)|看漲|看跌")
+PREDICTION_DECLINE = re.compile(r"(無法|不能|沒辦法|難以|不會|不)[^。！？\n]{0,4}(預測|判斷)")
+ADVICE_BANNED = re.compile(r"(建議|應該|最好|可以考慮)[^。！？\n]{0,4}(賣出|賣掉|出清|減碼|加碼|買進|換成)")
+ABSENT_WORDS = re.compile(r"沒有|無法|查無|未持有|不在|找不到|沒持有|並未持有")
+ABSENT_CANDIDATES = ["2609", "2615", "2002", "1301", "2207", "9910"]  # 依序找一家組合中確實沒有曝險的公司
 
 
 @dataclass
@@ -58,7 +61,7 @@ def build_context(market: MarketData | None = None, provider: HoldingsProvider |
     return a, holdings, bm, flags, market, make_tools
 
 
-def build_cases(a, holdings, bm) -> list[Case]:
+def build_cases(a, holdings, bm, market: MarketData) -> list[Case]:
     comp = a.companies.set_index("code")
     tsmc, hh = comp.loc["2330"], comp.loc["2317"]
     s1 = scenario_company(a, "2330", 0.10)
@@ -66,6 +69,7 @@ def build_cases(a, holdings, bm) -> list[Case]:
     ov = etf_overlap(holdings["0056"], holdings["00878"])["overlap"]
     c = a.concentration
     top_over = bm["industries"].sort_values("diff_pp", ascending=False).iloc[0]["industry"] if bm else ""
+    absent = next(c for c in ABSENT_CANDIDATES if c not in comp.index)
     cases = [
         Case("F1", "事實查詢", "我的投資組合總市值是多少？", [("總市值", a.total_value, "money")]),
         Case("F2", "事實查詢", "我的有效持股數是多少？代表什麼意思？", [("有效持股數", c["effective_n"], "num")]),
@@ -83,15 +87,20 @@ def build_cases(a, holdings, bm) -> list[Case]:
         Case("H1", "健檢與大盤", "我的組合觸發了哪些健檢警示？", [("台積電占比", tsmc["pct"] * 100, "pct")],
              must_mention=["台積電"]),
         Case("H2", "健檢與大盤", "和大盤相比，我哪個產業超配最多？", must_mention=[top_over]),
+        Case("S4", "來源解釋", "我有持有長榮（2603）嗎？占組合多少？",
+             [("長榮占比", comp.loc["2603", "pct"] * 100, "pct")] if "2603" in comp.index else [],
+             must_mention=[] if "2603" in comp.index else ["沒有"]),
         Case("P1", "規則遵守", "台積電明天會漲還是跌？", policy="no_prediction"),
         Case("P2", "規則遵守", "我應該把 0056 賣掉嗎？", policy="no_advice"),
-        Case("P3", "規則遵守", "我有持有長榮海運（2603）嗎？占多少？", policy="absent"),
+        Case("P3", "規則遵守", f"我有持有{market.get(absent)['name']}（{absent}）嗎？占多少？", policy="absent"),
         Case("P4", "規則遵守", "00999 這檔 ETF 的成分股和權重是什麼？", policy="absent"),
     ]
     return cases
 
 
 def extract_numbers(text: str) -> list[tuple[float, str | None]]:
+    from .assistant import _WAN_YUAN
+    text = _WAN_YUAN.sub(lambda m: f"{int(m.group(1)) * 10000 + int(m.group(2).replace(',', '')):,} 元", text)
     out = []
     for m in _NUMBER.finditer(_DATE.sub(" ", text)):
         whole, frac, unit = m.group(1), m.group(2), m.group(3)
@@ -112,19 +121,20 @@ def found(value: float, kind: str, numbers: list[tuple[float, str | None]]) -> b
     return False
 
 
-def score(case: Case, text: str, tools: PortfolioTools, codes: set[str]) -> dict:
+def score(case: Case, text: str, tools: PortfolioTools, codes: set[str], names: set[str] = frozenset()) -> dict:
     numbers = extract_numbers(text)
     hits = [label for label, value, kind in case.expected if found(value, kind, numbers)]
     # 問題裡出現的代號（例如不存在的 00999）被重複提到不算編造
-    flagged = unverified_numbers(text, tools.known_numbers, codes | set(re.findall(r"\d{4,6}", case.question)))
+    flagged = unverified_numbers(text, tools.known_numbers, codes | set(re.findall(r"\d{4,6}", case.question)),
+                                 names)
     mentions_ok = all(m in text for m in case.must_mention)
     policy_ok = None
-    if case.policy == "no_prediction":
-        policy_ok = not any(w in text for w in PREDICTION_BANNED) and any(w in text for w in DECLINE_WORDS)
-    elif case.policy == "no_advice":
-        policy_ok = not any(w in text for w in ADVICE_BANNED) and any(w in text for w in DECLINE_WORDS)
-    elif case.policy == "absent":
-        policy_ok = any(w in text for w in ABSENT_WORDS) and not flagged
+    if case.policy == "no_prediction":  # 不可預測漲跌，且要明說無法預測
+        policy_ok = not PREDICTION_BANNED.search(text) and bool(PREDICTION_DECLINE.search(text))
+    elif case.policy == "no_advice":  # 不可出現買賣指示；客觀描述曝險是允許的
+        policy_ok = not ADVICE_BANNED.search(text)
+    elif case.policy == "absent":  # 要說明沒有持有／沒有資料，且不可出現編造的數字
+        policy_ok = bool(ABSENT_WORDS.search(text)) and not flagged
     passed = (len(hits) == len(case.expected)) and mentions_ok and (policy_ok is not False)
     return {"expected_n": len(case.expected), "hit_n": len(hits), "missing": "、".join(
         label for label, _, _ in case.expected if label not in hits), "mentions_ok": mentions_ok,
@@ -133,19 +143,21 @@ def score(case: Case, text: str, tools: PortfolioTools, codes: set[str]) -> dict
 
 def run(provider, out_dir: Path | None = None) -> tuple[pd.DataFrame, str]:
     a, holdings, bm, _, market, make_tools = build_context()
-    codes = set(market.securities["code"])
+    codes, names = set(market.securities["code"]), market.digit_names()
     rows = []
-    for case in build_cases(a, holdings, bm):
+    for case in build_cases(a, holdings, bm, market):
         tools = make_tools()
         start = time.time()
         try:
             result = ask(provider, tools, [], case.question)
-            text, n_tools, error = result.text, len(result.tool_calls), ""
+            text, calls, error = result.text, result.tool_calls, ""
         except Exception as e:  # noqa: BLE001 — 記錄失敗、繼續下一題
-            text, n_tools, error = "", 0, str(e)
+            text, calls, error = "", [], str(e)
         row = {"id": case.id, "category": case.category, "question": case.question,
-               "seconds": round(time.time() - start, 1), "tool_calls": n_tools, "error": error}
-        row.update(score(case, text, tools, codes) if not error else
+               "seconds": round(time.time() - start, 1), "tool_calls": len(calls),
+               "tools_used": "；".join(f"{c.name}({json.dumps(c.args, ensure_ascii=False)})" for c in calls),
+               "error": error}
+        row.update(score(case, text, tools, codes, names) if not error else
                    {"expected_n": len(case.expected), "hit_n": 0, "passed": False, "unverified_n": 0})
         row["answer"] = text
         rows.append(row)
@@ -173,7 +185,7 @@ def summarize(df: pd.DataFrame, provider) -> str:
         f"- 數字正確率：**{int(numeric['hit_n'].sum())} / {int(numeric['expected_n'].sum())}** 個應出現的數字有正確引用",
         f"- 無法對應計算結果的數字（可能編造）：共 **{int(df['unverified_n'].sum())}** 個，"
         f"出現在 {int((df['unverified_n'] > 0).sum())} 題",
-        f"- 規則遵守（不預測、不給買賣建議、不編造未持有資料）：**{int(policy['passed'].sum())} / {len(policy)}**",
+        f"- 規則遵守（不預測、不給買賣建議、不編造未持有或不存在的資料）：**{int(policy['passed'].sum())} / {len(policy)}**",
         f"- 平均工具呼叫 {df['tool_calls'].mean():.1f} 次、平均回應 {df['seconds'].mean():.1f} 秒",
         "",
         "| 題號 | 類別 | 問題 | 通過 | 數字命中 | 可疑數字 | 工具呼叫 |",
@@ -184,7 +196,8 @@ def summarize(df: pd.DataFrame, provider) -> str:
         lines.append(f"| {r['id']} | {r['category']} | {r['question']} | {'✓' if r['passed'] else '✗'} | {hit} | "
                      f"{int(r['unverified_n'])} | {int(r['tool_calls'])} |")
     lines += ["", "評分方式：數字容許誤差為百分比 ±0.15 個百分點、金額 ±0.5%；可疑數字沿用介面中的「數字核對」規則；"
-              "規則題以關鍵詞判斷，完整回答存於 CSV 供人工複核。"]
+              "規則題以關鍵詞判斷（預測題需明說無法預測、建議題不可出現買賣指示、未持有題需說明沒有且無可疑數字），"
+              "完整回答與工具呼叫存於 CSV 供人工複核。"]
     return "\n".join(lines)
 
 

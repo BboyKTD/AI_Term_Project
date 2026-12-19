@@ -39,6 +39,7 @@ AI 課程期末專案（**繳交期限 2026-12-21**），依 `AI_Project_Plan.pd
 | 21 | **與大盤比較**（`benchmark.py`）：以 0050 權重近似大盤，兩邊都以已拆解台股部位歸一化，差異以百分點表示；產業警示附大盤比重，比重接近大盤時說明「反映台股本身結構」 | 0050 中半導體約 71%、台積電約 60%，只持有 0050 也會觸發警示，需說明 |
 | 22 | **調整模擬**（`whatif.py`）：編輯調整後持股或「等值換股」（依收盤價、無條件捨去整股），比較前後指標、警示數與主要公司曝險 | 不計手續費稅費；只比較結構、不給建議 |
 | 23 | **AI 正確性評估**（`evaluation.py`）：快照資料＋14 題（事實、來源、情境、健檢、4 題規則），自動評數字命中、可疑數字、規則遵守，輸出 CSV＋Markdown；notebook 附錄 A 可直接跑 | 為報告提供「AI 可靠度」證據；需使用者用真 key 在 Colab 執行 |
+| 24 | **評估第一次實測（OpenAI，12/19）後修正評分與數字核對**：數字 13/13 全對，但規則題 0/4、可疑數字 25 個，檢查後多為誤判——P3 假設錯誤（長榮其實透過 3 檔 ETF 間接持有 0.39%，AI 答對）；「無法可靠預測」沒被關鍵詞接受；「元大台灣50」的 50、有空格的日期、摘要文字中的健檢門檻、「0056 元大高股息」的「元」、「46 萬 2,878 元」寫法被誤判。改為 regex 判斷、P3 改用確實未持有的公司、新增 S4（長榮）、CSV 記錄工具呼叫；這些修正也套用到介面的數字核對 | 第一次結果保留，README 需誠實說明評分方法的迭代 |
 
 ## 3. 架構
 
@@ -94,7 +95,7 @@ tests/             pytest，虛構市場（A/B/C 公司、ETF 甲乙丙）
 python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
 .venv/bin/pip install -r requirements.txt
 # 若 cryptography 編譯失敗：.venv/bin/pip install --only-binary=cryptography "cryptography<47"
-.venv/bin/python -m pytest -q     # 目前 59 passed
+.venv/bin/python -m pytest -q     # 目前 63 passed
 .venv/bin/python app.py           # GRADIO_SERVER_PORT=7861、GRADIO_SHARE=1 可選
 ```
 

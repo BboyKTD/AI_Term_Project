@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Callable
 
 import pandas as pd
@@ -72,6 +73,9 @@ def _pct(x: float) -> float:
     return round(float(x) * 100, 2)
 
 
+_TEXT_NUMBER = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?")
+
+
 class PortfolioTools:
     def __init__(self, analysis: PortfolioAnalysis, market: MarketData,
                  get_holdings: Callable[[str], EtfHoldings | None],
@@ -92,6 +96,9 @@ class PortfolioTools:
                 self._record(v)
         elif isinstance(obj, (int, float)) and not isinstance(obj, bool):
             self.known_numbers.add(float(obj))
+        elif isinstance(obj, str):  # 文字裡的數字也是程式提供的，例如健檢門檻「≥10% 注意」
+            for m in _TEXT_NUMBER.finditer(obj):
+                self.known_numbers.add(float(m.group(0).replace(",", "")))
         return obj
 
     def call(self, name: str, args: dict) -> str:
