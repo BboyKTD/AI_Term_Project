@@ -118,3 +118,17 @@ def test_chinese_amounts_and_code_before_name(ctx):
     assert r["hit_n"] == 2 and r["unverified_n"] == 0, r
     r = _score(ctx, "S4", "長榮透過 0050 元大台灣50、0056 元大高股息、00878 國泰永續高股息間接持有。")
     assert r["unverified_n"] == 0, r["unverified"]
+
+
+def test_negative_amounts_not_truncated():
+    from portfolio_checkup.assistant import unverified_numbers
+    # 第一次實測 C2 的損失表格：負號不可讓「-462,878」被截成「878」
+    assert unverified_numbers("| **預估損失** | **-462,878 元** |", {462878.0}) == []
+    assert unverified_numbers("| 國泰永續高股息（00878） | 43,293 元 | -8,659 元 |", {43293.0, 8658.6}, {"00878"}) == []
+
+
+def test_refusal_is_not_advice():
+    assert not ev.gives_advice("我不能直接建議你買進或賣出，不過可以從資產配置的角度，幫你分析它的去留。")
+    assert not ev.gives_advice("0056 確實有持股重疊，但並不是你目前最大的風險來源。")
+    assert ev.gives_advice("我建議賣出 0056。")
+    assert ev.gives_advice("你應該賣掉 0056，換成 0050。")

@@ -48,7 +48,7 @@ def ask(provider: Provider, tools: PortfolioTools, history: list[dict], question
     return provider.chat(build_system(tools), history, question, tools)
 
 
-_NUMBER = re.compile(r"(?<![\d./-])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\s*(%|％|億|萬|元)?")
+_NUMBER = re.compile(r"(?<![\d.,/])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\s*(%|％|億|萬|元)?")
 _WAN_YUAN = re.compile(r"(\d+)\s*萬\s*(\d{1,4}|\d,\d{3})\s*元")  # 「46 萬 2,878 元」
 _DATE = re.compile(r"\d{4}\s*[-/年]\s*\d{1,2}(?:\s*[-/月]\s*\d{1,2}\s*日?)?|\d{1,2}\s*月\s*\d{1,2}\s*日|\d{1,2}/\d{1,2}")
 

@@ -40,6 +40,7 @@ AI 課程期末專案（**繳交期限 2026-12-21**），依 `AI_Project_Plan.pd
 | 22 | **調整模擬**（`whatif.py`）：編輯調整後持股或「等值換股」（依收盤價、無條件捨去整股），比較前後指標、警示數與主要公司曝險 | 不計手續費稅費；只比較結構、不給建議 |
 | 23 | **AI 正確性評估**（`evaluation.py`）：快照資料＋14 題（事實、來源、情境、健檢、4 題規則），自動評數字命中、可疑數字、規則遵守，輸出 CSV＋Markdown；notebook 附錄 A 可直接跑 | 為報告提供「AI 可靠度」證據；需使用者用真 key 在 Colab 執行 |
 | 24 | **評估第一次實測（OpenAI，12/19）後修正評分與數字核對**：數字 13/13 全對，但規則題 0/4、可疑數字 25 個，檢查後多為誤判——P3 假設錯誤（長榮其實透過 3 檔 ETF 間接持有 0.39%，AI 答對）；「無法可靠預測」沒被關鍵詞接受；「元大台灣50」的 50、有空格的日期、摘要文字中的健檢門檻、「0056 元大高股息」的「元」、「46 萬 2,878 元」寫法被誤判。改為 regex 判斷、P3 改用確實未持有的公司、新增 S4（長榮）、CSV 記錄工具呼叫；這些修正也套用到介面的數字核對 | 第一次結果保留，README 需誠實說明評分方法的迭代 |
+| 25 | **評估第二次實測 15/15**；之後經 advisor 檢查又修正兩處：`_NUMBER` 的 lookbehind 含減號、不含逗號，導致「-462,878」被截成「878」（先前猜是「46 萬 2,878 元」，猜錯）；「我不能直接建議你買進」被當成建議（加否定句判斷）。新增 `rescore()` 以最終規則重算已存回答：第 1 次 → 14/14、0 可疑數字，結論是模型本來就合規，修的是量測工具 | README 列三列（原始、重新評分、第 2 次）並寫明規則是事後修正的限制 |
 
 ## 3. 架構
 
@@ -95,7 +96,7 @@ tests/             pytest，虛構市場（A/B/C 公司、ETF 甲乙丙）
 python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
 .venv/bin/pip install -r requirements.txt
 # 若 cryptography 編譯失敗：.venv/bin/pip install --only-binary=cryptography "cryptography<47"
-.venv/bin/python -m pytest -q     # 目前 63 passed
+.venv/bin/python -m pytest -q     # 目前 65 passed
 .venv/bin/python app.py           # GRADIO_SERVER_PORT=7861、GRADIO_SHARE=1 可選
 ```
 
@@ -113,7 +114,8 @@ python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
 - [x] 乾淨環境測試（本機）：新 venv＋pandas 2.3.3 也是 32 passed、數字一致
 - [x] 近期動態＋成分股更新功能（2026-12-19；41 tests passed，假 LLM 走過完整流程）
 - [x] CSV 範本與編碼、健檢警示、與大盤比較、調整模擬、AI 評估腳本（2026-12-19；59 tests passed，瀏覽器截圖確認）
-- [ ] **在真正的 Colab 開 notebook 跑一次，並執行附錄 A 的 AI 評估**（結果寫進 README）（需使用者操作：GitHub 上開 .ipynb → Open in Colab，或 Colab「檔案 → 開啟筆記本 → GitHub」）← 下一步
+- [x] Colab 實測＋附錄 A 評估兩次（12/19），結果已寫進 README
+- [ ] 第二次評估的 `OpenAI_20261219_1453.csv` 下載到 `eval_results/` 後用 `rescore()` 確認 C2 的 2 個可疑數字，並更新 README；確認評估用的 OpenAI 模型（需使用者操作：GitHub 上開 .ipynb → Open in Colab，或 Colab「檔案 → 開啟筆記本 → GitHub」）← 下一步
 - [ ] 真實 API 測試：使用者申請 key 後放 `.env`，實測報告與追問在畫面上的呈現
 - [x] README（2026-12-19）；「AI 回答正確性評估 → 結果」一節待補
 - [x] 修正：Colab 第一格在同一執行階段重跑時不會 git pull（使用者回報找不到 `portfolio_checkup.evaluation`），改為在 Colab 一律 pull 並顯示版本；之後又回報 `PortfolioTools` 參數錯誤（舊模組留在記憶體），第一格改為 pull 後自動清除已載入的 `portfolio_checkup`／`app` 模組
