@@ -11,6 +11,7 @@ import pandas as pd
 from portfolio_checkup import charts
 from portfolio_checkup.benchmark import BENCHMARK_CODE, compare
 from portfolio_checkup.health import CAUTION, INFO, WARN, evaluate
+from portfolio_checkup.whatif import apply_swap, company_changes, compare_metrics
 from portfolio_checkup.assistant import (NEWS_HEADER, STALE_DAYS, ask, generate_report, make_llm_fallback,
                                          recent_news, refresh_holdings, stale_etfs, unverified_numbers)
 from portfolio_checkup.etf_holdings import HoldingsProvider, HoldingsValidationError, read_holdings_csv
@@ -233,7 +234,7 @@ def run_analysis(table, etf_file, use_llm_search, provider_name, model):
     if positions.empty:
         messages.append("- 沒有可分析的持股，請確認代號與股數")
         return ["\n".join(messages), "", None, None, None, None, gr.update(choices=[], value=None),
-                None, None, None, None, None, "", gr.update(visible=False), "", "", None, None, None, None]
+                None, None, None, None, None, "", gr.update(visible=False), "", "", None, None, None, None, None]
 
     holdings = {c: provider.get(c) for c in positions["code"] if MARKET.get(c)["is_etf"]}
     return _analysis_outputs(positions, holdings, provider, messages)
@@ -265,7 +266,8 @@ def _analysis_outputs(positions, holdings, provider, messages):
     stale_md, refresh_btn = _stale_outputs(holdings)
     if stale_etfs(holdings):
         messages = messages + [f"- 提醒：有 ETF 成分股資料超過 {STALE_DAYS} 天，可到「資料狀態」分頁用 AI 搜尋更新"]
-    state = {"analysis": a, "tools": tools, "positions": positions, "holdings": holdings, "provider": provider}
+    state = {"analysis": a, "tools": tools, "positions": positions, "holdings": holdings, "provider": provider,
+             "flags": flags, "bench": bench}
     status = "\n".join(messages) if messages else f"分析完成（資料來源：{MARKET.source}）"
     return [
         status, kpi_html(a),
@@ -276,13 +278,14 @@ def _analysis_outputs(positions, holdings, provider, messages):
         overlap_fig, overlap_df,
         etf_status_table(a), stale_md, refresh_btn,
         health_html(flags), *benchmark_outputs(bm),
+        positions[["code", "shares"]].rename(columns={"code": "代號", "shares": "股數"}),
         state,
     ]
 
 
 def refresh_stale(state, provider_name, model):
     """對偏舊的 ETF 用 LLM 搜尋較新的成分股，驗證通過才替換，然後重新分析。"""
-    n_outputs = 20
+    n_outputs = 21
     if not state:
         return ["請先完成分析"] + [gr.update()] * (n_outputs - 1)
     try:
@@ -299,6 +302,48 @@ def refresh_stale(state, provider_name, model):
     if not messages:
         messages.append("- 沒有需要更新的 ETF")
     return _analysis_outputs(state["positions"], holdings, state["provider"], ["**成分股更新結果**"] + messages)
+
+
+WHATIF_HEADERS = ["代號", "股數"]
+
+
+def _whatif_frame(table) -> pd.DataFrame:
+    df = pd.DataFrame(table, columns=WHATIF_HEADERS).rename(columns={"代號": "code", "股數": "shares"})
+    return df[df["code"].notna() & df["code"].astype(str).str.strip().ne("")]
+
+
+def whatif_swap(table, sell_code, sell_shares, buy_code):
+    try:
+        new, msg = apply_swap(_whatif_frame(table), sell_code, sell_shares, buy_code, MARKET)
+    except ValueError as e:
+        return gr.update(), f"無法換股：{e}"
+    return new.rename(columns={"code": "代號", "shares": "股數"}), msg + "。已套用到下表，按「比較調整前後」查看結果。"
+
+
+def run_whatif(state, table):
+    if not state:
+        return "請先完成分析", None, None, None
+    raw = _whatif_frame(table)
+    costs = dict(zip(state["positions"]["code"], state["positions"]["avg_cost"]))
+    raw["avg_cost"] = raw["code"].astype(str).str.strip().str.upper().map(costs)
+    positions, issues = validate_positions(raw, MARKET)
+    errors = [f"- {i.code} {i.message}" for i in issues if i.level == "error"]
+    if positions.empty:
+        return "\n".join(["調整後沒有可分析的持股"] + errors), None, None, None
+    provider, holdings = state["provider"], dict(state["holdings"])
+    for c in positions["code"]:
+        if MARKET.get(c)["is_etf"] and c not in holdings:
+            holdings[c] = provider.get(c)
+    before, after = state["analysis"], analyze(positions, MARKET, holdings)
+    flags_after = evaluate(after, holdings, compare(after, state["bench"], MARKET))
+    changes = company_changes(before, after)
+    table_out = pd.DataFrame({"代號": changes["code"], "名稱": changes["name"], "調整前": changes["before"].map(pct),
+                              "調整後": changes["after"].map(pct),
+                              "變化（百分點）": changes["diff_pp"].map(lambda x: f"{x:+.2f}")})
+    note = ("試算假設以最新收盤價成交，不計手續費、證交稅與價差；只比較配置結構，不代表報酬預測或買賣建議。"
+            + ("\n\n以下代號已略過：\n" + "\n".join(errors) if errors else ""))
+    return (note, compare_metrics(before, after, state["flags"], flags_after),
+            charts.whatif_bars(changes), table_out)
 
 
 def _code_from_choice(choice: str) -> str:
@@ -461,6 +506,21 @@ def create_app() -> gr.Blocks:
                 sc_btn = gr.Button("試算")
                 sc_md = gr.Markdown()
                 sc_plot = gr.Plot(show_label=False)
+            with gr.Tab("調整模擬"):
+                gr.Markdown("修改下表的股數（或新增代號）模擬調整後的配置，再按「比較調整前後」。"
+                            "也可以用「等值換股」：賣出某檔若干股，依收盤價自動換算可買進的股數。")
+                with gr.Row():
+                    sw_sell = gr.Textbox(label="賣出代號", placeholder="例如 2330", scale=1)
+                    sw_shares = gr.Number(label="賣出股數", value=None, precision=0, scale=1)
+                    sw_buy = gr.Textbox(label="換成代號", placeholder="例如 0050", scale=1)
+                    sw_btn = gr.Button("等值換股（套用到下表）", scale=1)
+                adj_table = gr.Dataframe(headers=WHATIF_HEADERS, datatype=["str", "number"], column_count=2,
+                                         interactive=True, label="調整後持股（分析完成後會帶入目前持股）")
+                wi_btn = gr.Button("比較調整前後", variant="primary")
+                wi_md = gr.Markdown()
+                wi_metrics = gr.Dataframe(label="主要指標", interactive=False)
+                wi_plot = gr.Plot(show_label=False)
+                wi_table = gr.Dataframe(label="主要公司曝險變化", interactive=False)
             with gr.Tab("資料狀態"):
                 etf_status_df = gr.Dataframe(label="ETF 持股資料來源與拆解範圍", interactive=False, wrap=True)
                 stale_md = gr.Markdown()
@@ -482,7 +542,7 @@ def create_app() -> gr.Blocks:
         analysis_outputs = [status, kpis, alloc_plot, pos_df, company_plot, companies_df, company_dd,
                             industry_plot, industries_df, overlap_plot, overlap_df, etf_status_df,
                             stale_md, refresh_btn, health_out, bench_md, bench_plot, bench_ind_df,
-                            bench_comp_df, state]
+                            bench_comp_df, adj_table, state]
         for trigger, fn, inputs in ((run_btn.click, run_analysis, [table, etf_file, use_search, provider_dd, model_dd]),
                                     (refresh_btn.click, refresh_stale, [state, provider_dd, model_dd])):
             trigger(fn, inputs, analysis_outputs).then(scenario_targets, [state, sc_type], sc_target).then(
@@ -490,6 +550,8 @@ def create_app() -> gr.Blocks:
         company_dd.change(show_company_sources, [state, company_dd], company_src_df)
         sc_type.change(scenario_targets, [state, sc_type], sc_target)
         sc_btn.click(run_scenario_ui, [state, sc_type, sc_target, sc_drop], [sc_md, sc_plot])
+        sw_btn.click(whatif_swap, [adj_table, sw_sell, sw_shares, sw_buy], [adj_table, wi_md])
+        wi_btn.click(run_whatif, [state, adj_table], [wi_md, wi_metrics, wi_plot, wi_table])
         report_btn.click(ai_report, [state, provider_dd, model_dd, news_cb], report_md)
         for trigger in (question.submit, ask_btn.click):
             trigger(ai_chat, [question, chatbot, state, provider_dd, model_dd], [question, chatbot])

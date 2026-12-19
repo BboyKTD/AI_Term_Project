@@ -133,3 +133,18 @@ def benchmark_diverging(industries: pd.DataFrame, top_n: int = 12) -> go.Figure:
                                   "<br>差異 %{x:+.1f} 個百分點<extra></extra>")
     fig.update_layout(barmode="relative")
     return _layout(fig, _height(len(df)), "相對大盤的差異（百分點）", legend=True)
+
+
+def whatif_bars(changes: pd.DataFrame) -> go.Figure:
+    """主要公司曝險調整前後對照：兩個序列（調整前、調整後）依固定順序上色並有圖例。"""
+    df = changes.iloc[::-1]
+    if df.empty:
+        return _layout(go.Figure(), 120)
+    labels = df["name"] + "（" + df["code"] + "）"
+    fig = go.Figure()
+    # 水平分組長條由下往上排，先加「調整後」才會讓「調整前」在上方；圖例再反轉回「調整前、調整後」
+    for name, col, color in (("調整後", "after", CATEGORICAL[1]), ("調整前", "before", CATEGORICAL[0])):
+        fig.add_bar(x=df[col] * 100, y=labels, orientation="h", name=name, marker=dict(color=color, cornerradius=4),
+                    hovertemplate="%{y}<br>" + name + " %{x:.2f}%<extra></extra>")
+    fig.update_layout(barmode="group", bargroupgap=0.1, legend_traceorder="reversed")
+    return _layout(fig, 80 + 44 * len(df), "占組合市值（%）", legend=True)
