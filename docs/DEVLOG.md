@@ -117,7 +117,7 @@ python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
 - [x] CSV 範本與編碼、健檢警示、與大盤比較、調整模擬、AI 評估腳本（2026-12-19；59 tests passed，瀏覽器截圖確認）
 - [x] Colab 實測＋附錄 A 評估兩次（12/19），結果已寫進 README
 - [x] 第 2 次評估重新評分 15/15、0 可疑（C2 確認為負數截斷）；第 3 次評估（最終規則）15/15、0 可疑；模型確認為 `gpt-6.3-astra`（使用者的 `openai_model` secret 是小寫，沒被讀到，已加入小寫別名）（需使用者操作：GitHub 上開 .ipynb → Open in Colab，或 Colab「檔案 → 開啟筆記本 → GitHub」）← 下一步
-- [ ] 真實 API 測試：使用者申請 key 後放 `.env`，實測報告與追問在畫面上的呈現
+- [x] 真實 API 測試（2026-12-20，Colab，OpenAI `gpt-6.3-astra`）：AI 健檢摘要＋近期動態一次成功；報告數字與程式計算一致（總市值 3,286,130、台積電 69.57%、有效持股 1.97、0056/00878 重疊 52.16%、台積電跌 10% 損失 228,611 元），數字核對無可疑數字，AI 呼叫工具 4 次；近期動態附來源並標示未經驗證。Claude／Gemini 仍只用 mock 測過
 - [x] README（2026-12-19）；「AI 回答正確性評估 → 結果」一節待補
 - [x] 修正：Colab 第一格在同一執行階段重跑時不會 git pull（使用者回報找不到 `portfolio_checkup.evaluation`），改為在 Colab 一律 pull 並顯示版本；之後又回報 `PortfolioTools` 參數錯誤（舊模組留在記憶體），第一格改為 pull 後自動清除已載入的 `portfolio_checkup`／`app` 模組
 
@@ -134,5 +134,5 @@ python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
 - notebook 的 `REPO_URL` = `https://github.com/BboyKTD/AI_Term_Project.git`。
 - GitHub repo 必須是 SHA-1 格式（SHA-256 repo 無法接受本機 push）。
 - 原始（含 PDF）repo 備份曾放在 scratchpad 的 repo-backup.git，session 結束可能被清掉。
-- 尚未有真實 API key，三家 LLM 只用 mock 測過工具迴圈。
+- OpenAI 已用真實 API 測過評估、報告與近期動態；Claude 與 Gemini 只用 mock 測過工具迴圈。
 - `unverified_numbers` 是啟發式檢查，可能有誤報，畫面上以「數字核對提醒」呈現而非阻擋。
