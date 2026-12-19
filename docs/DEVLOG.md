@@ -114,7 +114,8 @@ python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
 - [x] CSV 範本與編碼、健檢警示、與大盤比較、調整模擬、AI 評估腳本（2026-12-19；59 tests passed，瀏覽器截圖確認）
 - [ ] **在真正的 Colab 開 notebook 跑一次，並執行附錄 A 的 AI 評估**（結果寫進 README）（需使用者操作：GitHub 上開 .ipynb → Open in Colab，或 Colab「檔案 → 開啟筆記本 → GitHub」）← 下一步
 - [ ] 真實 API 測試：使用者申請 key 後放 `.env`，實測報告與追問在畫面上的呈現
-- [ ] README／使用說明（12/21）
+- [x] README（2026-12-19）；「AI 回答正確性評估 → 結果」一節待補
+- [x] 修正：Colab 第一格在同一執行階段重跑時不會 git pull（使用者回報找不到 `portfolio_checkup.evaluation`），改為在 Colab 一律 pull 並顯示版本
 
 ### 已實測的數字（live 資料，2026-12-14 收盤）
 
