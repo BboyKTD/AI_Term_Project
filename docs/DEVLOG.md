@@ -116,7 +116,7 @@ python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
 - [x] 近期動態＋成分股更新功能（2026-12-19；41 tests passed，假 LLM 走過完整流程）
 - [x] CSV 範本與編碼、健檢警示、與大盤比較、調整模擬、AI 評估腳本（2026-12-19；59 tests passed，瀏覽器截圖確認）
 - [x] Colab 實測＋附錄 A 評估兩次（12/19），結果已寫進 README
-- [ ] 第二次評估的 `OpenAI_20261219_1453.csv` 放到 `docs/eval_results/` 後用 `rescore()` 確認 C2 的 2 個可疑數字，並更新 README；確認評估用的 OpenAI 模型（需使用者操作：GitHub 上開 .ipynb → Open in Colab，或 Colab「檔案 → 開啟筆記本 → GitHub」）← 下一步
+- [x] 第 2 次評估重新評分 15/15、0 可疑（C2 確認為負數截斷）；第 3 次評估（最終規則）15/15、0 可疑；模型確認為 `gpt-6.3-astra`（使用者的 `openai_model` secret 是小寫，沒被讀到，已加入小寫別名）（需使用者操作：GitHub 上開 .ipynb → Open in Colab，或 Colab「檔案 → 開啟筆記本 → GitHub」）← 下一步
 - [ ] 真實 API 測試：使用者申請 key 後放 `.env`，實測報告與追問在畫面上的呈現
 - [x] README（2026-12-19）；「AI 回答正確性評估 → 結果」一節待補
 - [x] 修正：Colab 第一格在同一執行階段重跑時不會 git pull（使用者回報找不到 `portfolio_checkup.evaluation`），改為在 Colab 一律 pull 並顯示版本；之後又回報 `PortfolioTools` 參數錯誤（舊模組留在記憶體），第一格改為 pull 後自動清除已載入的 `portfolio_checkup`／`app` 模組
