@@ -7,3 +7,6 @@ data/cache/
 
 # 含個資，不公開
 AI_Project_Plan.pdf
+
+# 評估執行時的輸出（存檔版本放在 docs/eval_results/）
+eval_results/
