@@ -115,3 +115,21 @@ def scenario_bar(by_source: pd.DataFrame) -> go.Figure:
         hovertemplate="%{y}<br>估計損失 %{x:,.0f} 元<extra></extra>",
     ))
     return _layout(fig, _height(len(df)), "估計損失（元）")
+
+
+def benchmark_diverging(industries: pd.DataFrame, top_n: int = 12) -> go.Figure:
+    """產業比重相對大盤的差異（百分點）。正值＝超配、負值＝低配，兩個方向各用一色並有圖例名稱。"""
+    df = industries.head(top_n).sort_values("diff_pp")
+    if df.empty:
+        return _layout(go.Figure(), 120)
+    fig = go.Figure()
+    for name, mask, color in (("低配（低於大盤）", df["diff_pp"] < 0, CATEGORICAL[0]),
+                              ("超配（高於大盤）", df["diff_pp"] >= 0, CATEGORICAL[1])):
+        part = df[mask]
+        fig.add_bar(x=part["diff_pp"], y=part["industry"], orientation="h", name=name,
+                    marker=dict(color=color, cornerradius=4),
+                    customdata=part[["port_pct", "bench_pct"]] * 100,
+                    hovertemplate="%{y}<br>你的組合 %{customdata[0]:.1f}%<br>大盤 %{customdata[1]:.1f}%"
+                                  "<br>差異 %{x:+.1f} 個百分點<extra></extra>")
+    fig.update_layout(barmode="relative")
+    return _layout(fig, _height(len(df)), "相對大盤的差異（百分點）", legend=True)

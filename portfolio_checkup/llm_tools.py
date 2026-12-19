@@ -74,10 +74,13 @@ def _pct(x: float) -> float:
 
 class PortfolioTools:
     def __init__(self, analysis: PortfolioAnalysis, market: MarketData,
-                 get_holdings: Callable[[str], EtfHoldings | None]):
+                 get_holdings: Callable[[str], EtfHoldings | None],
+                 health: list[dict] | None = None, benchmark: dict | None = None):
         self.analysis = analysis
         self.market = market
         self.get_holdings = get_holdings
+        self.health = health or []
+        self.benchmark = benchmark
         self.known_numbers: set[float] = set()
 
     def _record(self, obj):
@@ -144,7 +147,16 @@ class PortfolioTools:
                 "前十大占組合_%": _pct(c["top10_pct"]),
             },
             "資料提示": a.notes,
+            "健檢警示": [{"等級": f["level"], "類別": f["category"], "內容": f["title"], "門檻": f["rule"]}
+                     for f in self.health] or "未觸發任何門檻",
         }
+        if self.benchmark is not None:
+            b = self.benchmark
+            data["與大盤比較"] = {
+                "基準": b["label"], "基準資料日期": str(b["as_of"]), "計算方式": b["basis"],
+                "產業差異最大": [{"產業": r["industry"], "你的組合_%": _pct(r["port_pct"]), "大盤_%": _pct(r["bench_pct"]),
+                            "差異_百分點": round(r["diff_pp"], 2)} for _, r in b["industries"].head(5).iterrows()],
+            }
         return self._record(data)
 
     def _tool_get_company_exposure(self, company: str) -> dict:

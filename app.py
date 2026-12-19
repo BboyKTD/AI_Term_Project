@@ -9,6 +9,8 @@ import gradio as gr
 import pandas as pd
 
 from portfolio_checkup import charts
+from portfolio_checkup.benchmark import BENCHMARK_CODE, compare
+from portfolio_checkup.health import CAUTION, INFO, WARN, evaluate
 from portfolio_checkup.assistant import (NEWS_HEADER, STALE_DAYS, ask, generate_report, make_llm_fallback,
                                          recent_news, refresh_holdings, stale_etfs, unverified_numbers)
 from portfolio_checkup.etf_holdings import HoldingsProvider, HoldingsValidationError, read_holdings_csv
@@ -57,6 +59,16 @@ CSS = """
 .kpi .value {color:#191919; font-size:22px; font-weight:600; margin-top:2px;}
 .kpi .sub {color:#666; font-size:12px; margin-top:2px;}
 .notes {color:#666; font-size:13px; margin:10px 0 0 0; padding-left:18px;}
+.health-sum {font-size:15px; color:#191919; margin:4px 0 12px 0;}
+.flag {background:#fff; border:1px solid rgba(11,11,11,.10); border-left-width:5px; border-radius:8px;
+       padding:10px 14px; margin-bottom:10px;}
+.flag.warn {border-left-color:#d03b3b;} .flag.caution {border-left-color:#e8a200;} .flag.info {border-left-color:#7a7a7a;}
+.flag .head {color:#191919; font-weight:600;}
+.flag .badge {display:inline-block; font-size:12px; font-weight:600; border-radius:4px; padding:1px 6px; margin-right:8px;
+              color:#191919; background:#f2f2f2;}
+.flag .cat {color:#666; font-size:12px; margin-left:6px; font-weight:400;}
+.flag .detail {color:#333; font-size:14px; margin-top:4px;}
+.flag .rule {color:#666; font-size:12px; margin-top:4px;}
 """
 
 FORCE_LIGHT = """() => {
@@ -117,6 +129,39 @@ def etf_status_table(a) -> pd.DataFrame:
         "資料日期": s["as_of"].astype(str), "持股數": s["n_holdings"], "台股持股": s["stock_weight"].map(pct),
         "非台股／其他": s["other_weight"].map(pct), "未拆解": s["undecomposed_weight"].map(pct), "備註": s["notes"],
     })
+
+
+_FLAG_STYLE = {WARN: ("warn", "▲ 警示"), CAUTION: ("caution", "● 注意"), INFO: ("info", "ℹ 提示")}
+
+
+def health_html(flags: list[dict]) -> str:
+    counts = {lvl: sum(f["level"] == lvl for f in flags) for lvl in (WARN, CAUTION, INFO)}
+    if not flags:
+        return '<div class="health-sum">沒有觸發任何健檢門檻：目前沒有明顯的集中或重疊問題。</div>'
+    summary = "、".join(f"{n} 項{lvl}" for lvl, n in counts.items() if n)
+    cards = []
+    for f in flags:
+        cls, badge = _FLAG_STYLE[f["level"]]
+        cards.append(f'<div class="flag {cls}"><div class="head"><span class="badge">{badge}</span>'
+                     f'{html.escape(f["title"])}<span class="cat">{html.escape(f["category"])}</span></div>'
+                     f'<div class="detail">{html.escape(f["detail"])}</div>'
+                     f'<div class="rule">門檻：{html.escape(f["rule"])}</div></div>')
+    return (f'<div class="health-sum">共觸發 {summary}。門檻是一般分散原則的經驗值，用來提醒，不是買賣建議。</div>'
+            + "".join(cards))
+
+
+def benchmark_outputs(bm):
+    if bm is None:
+        return "無法取得 0050 成分股資料，或組合中沒有可拆解的台股部位，因此無法比較。", None, None, None
+    md = (f"**比較基準**：{bm['label']}，資料日期 {bm['as_of'] or '不明'}。{bm['basis']}。"
+          "0050 只涵蓋市值前 50 大公司，是大盤的近似值；超配或低配本身沒有好壞，只是說明你的配置和大盤的差異。")
+    ind = bm["industries"]
+    ind_df = pd.DataFrame({"產業": ind["industry"], "你的組合": ind["port_pct"].map(pct), "大盤": ind["bench_pct"].map(pct),
+                           "差異（百分點）": ind["diff_pp"].map(lambda x: f"{x:+.2f}")})
+    c = bm["companies"]
+    comp_df = pd.DataFrame({"代號": c["code"], "名稱": c["name"], "你的組合": c["port_pct"].map(pct),
+                            "大盤": c["bench_pct"].map(pct), "差異（百分點）": c["diff_pp"].map(lambda x: f"{x:+.2f}")})
+    return md, charts.benchmark_diverging(ind), ind_df, comp_df
 
 
 def overlap_outputs(holdings: dict):
@@ -188,7 +233,7 @@ def run_analysis(table, etf_file, use_llm_search, provider_name, model):
     if positions.empty:
         messages.append("- 沒有可分析的持股，請確認代號與股數")
         return ["\n".join(messages), "", None, None, None, None, gr.update(choices=[], value=None),
-                None, None, None, None, None, "", gr.update(visible=False), None]
+                None, None, None, None, None, "", gr.update(visible=False), "", "", None, None, None, None]
 
     holdings = {c: provider.get(c) for c in positions["code"] if MARKET.get(c)["is_etf"]}
     return _analysis_outputs(positions, holdings, provider, messages)
@@ -210,7 +255,11 @@ def _stale_outputs(holdings: dict):
 
 def _analysis_outputs(positions, holdings, provider, messages):
     a = analyze(positions, MARKET, holdings)
-    tools = PortfolioTools(a, MARKET, lambda c: holdings[c] if c in holdings else provider.get(c))
+    bench = holdings.get(BENCHMARK_CODE) or provider.get(BENCHMARK_CODE)
+    bm = compare(a, bench, MARKET)
+    flags = evaluate(a, holdings, bm)
+    tools = PortfolioTools(a, MARKET, lambda c: holdings[c] if c in holdings else provider.get(c),
+                           health=flags, benchmark=bm)
     overlap_fig, overlap_df = overlap_outputs(holdings)
     company_choices = [f"{r['name']}（{r['code']}）" for _, r in a.companies.iterrows()]
     stale_md, refresh_btn = _stale_outputs(holdings)
@@ -226,13 +275,14 @@ def _analysis_outputs(positions, holdings, provider, messages):
         charts.industry_bar(a), industries_table(a),
         overlap_fig, overlap_df,
         etf_status_table(a), stale_md, refresh_btn,
+        health_html(flags), *benchmark_outputs(bm),
         state,
     ]
 
 
 def refresh_stale(state, provider_name, model):
     """對偏舊的 ETF 用 LLM 搜尋較新的成分股，驗證通過才替換，然後重新分析。"""
-    n_outputs = 15
+    n_outputs = 20
     if not state:
         return ["請先完成分析"] + [gr.update()] * (n_outputs - 1)
     try:
@@ -380,6 +430,8 @@ def create_app() -> gr.Blocks:
         kpis = gr.HTML()
 
         with gr.Tabs():
+            with gr.Tab("健檢結果"):
+                health_out = gr.HTML("<p>按下「開始分析」後，這裡會列出觸發的健檢警示。</p>")
             with gr.Tab("配置與損益"):
                 alloc_plot = gr.Plot(show_label=False)
                 pos_df = gr.Dataframe(label="持股明細", interactive=False, wrap=True)
@@ -392,6 +444,12 @@ def create_app() -> gr.Blocks:
             with gr.Tab("產業曝險"):
                 industry_plot = gr.Plot(show_label=False)
                 industries_df = gr.Dataframe(label="產業曝險", interactive=False)
+            with gr.Tab("與大盤比較"):
+                bench_md = gr.Markdown()
+                bench_plot = gr.Plot(show_label=False)
+                with gr.Row():
+                    bench_ind_df = gr.Dataframe(label="產業比重 vs 大盤", interactive=False)
+                    bench_comp_df = gr.Dataframe(label="主要公司比重 vs 大盤", interactive=False)
             with gr.Tab("ETF 重疊"):
                 overlap_plot = gr.Plot(show_label=False)
                 overlap_df = gr.Dataframe(label="兩兩重疊度", interactive=False, wrap=True)
@@ -423,7 +481,8 @@ def create_app() -> gr.Blocks:
         provider_dd.change(update_models, provider_dd, model_dd)
         analysis_outputs = [status, kpis, alloc_plot, pos_df, company_plot, companies_df, company_dd,
                             industry_plot, industries_df, overlap_plot, overlap_df, etf_status_df,
-                            stale_md, refresh_btn, state]
+                            stale_md, refresh_btn, health_out, bench_md, bench_plot, bench_ind_df,
+                            bench_comp_df, state]
         for trigger, fn, inputs in ((run_btn.click, run_analysis, [table, etf_file, use_search, provider_dd, model_dd]),
                                     (refresh_btn.click, refresh_stale, [state, provider_dd, model_dd])):
             trigger(fn, inputs, analysis_outputs).then(scenario_targets, [state, sc_type], sc_target).then(
