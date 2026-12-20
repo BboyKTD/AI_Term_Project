@@ -131,6 +131,7 @@ python3 -m venv .venv            # 本機是 Python 3.13 x86_64（Rosetta）
 ## 6. 待討論 / 注意事項
 
 - `AI_Project_Plan.pdf` 含學號與姓名：已從 git 歷史移除、列入 .gitignore，不會被 push。
+- 使用者決定（2026-12-20）：README 與公開 repo 不放學號、姓名。
 - notebook 的 `REPO_URL` = `https://github.com/BboyKTD/AI_Term_Project.git`。
 - GitHub repo 必須是 SHA-1 格式（SHA-256 repo 無法接受本機 push）。
 - 原始（含 PDF）repo 備份曾放在 scratchpad 的 repo-backup.git，session 結束可能被清掉。
