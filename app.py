@@ -11,7 +11,9 @@ import pandas as pd
 from portfolio_checkup import charts
 from portfolio_checkup.benchmark import BENCHMARK_CODE, compare
 from portfolio_checkup.health import CAUTION, INFO, WARN, evaluate
-from portfolio_checkup.whatif import apply_swap, company_changes, compare_metrics
+from portfolio_checkup.philosophy import (HIGH_DIVIDEND_ETFS, MARKET_CAP_ETFS, PHILOSOPHIES, evaluate_philosophy,
+                                         summarize)
+from portfolio_checkup.whatif import apply_swap, company_changes, compare_metrics, solve_target
 from portfolio_checkup.assistant import (NEWS_HEADER, STALE_DAYS, ask, generate_report, make_llm_fallback,
                                          recent_news, refresh_holdings, stale_etfs, unverified_numbers)
 from portfolio_checkup.etf_holdings import HoldingsProvider, HoldingsValidationError, read_holdings_csv
@@ -320,6 +322,75 @@ def whatif_swap(table, sell_code, sell_shares, buy_code):
     return new.rename(columns={"code": "代號", "shares": "股數"}), msg + "。已套用到下表，按「比較調整前後」查看結果。"
 
 
+def _holdings_for(state, codes) -> dict:
+    holdings = dict(state["holdings"])
+    for c in codes:
+        if MARKET.has(c) and MARKET.get(c)["is_etf"] and c not in holdings:
+            holdings[c] = state["provider"].get(c)
+    return holdings
+
+
+def target_choices(state):
+    if not state:
+        return gr.update(choices=[], value=None)
+    p = state["analysis"].positions
+    p = p[~p["is_etf"]].sort_values("weight", ascending=False)
+    choices = [f"{r['name']}（{r['code']}）" for _, r in p.iterrows()]
+    return gr.update(choices=choices, value=choices[0] if choices else None)
+
+
+def whatif_target(state, table, company_choice, max_pct, buy_code):
+    """反推：至少賣多少股才能讓公司穿透後占比 ≤ 上限，結果套用到調整表。"""
+    if not state or not company_choice:
+        return gr.update(), "請先完成分析並選擇公司"
+    code = _code_from_choice(company_choice)
+    buy_code = str(buy_code or "").strip().upper()
+    if not MARKET.has(buy_code):
+        return gr.update(), f"無法試算：查無代號 {buy_code}"
+    holdings = _holdings_for(state, [buy_code])
+
+    def exposure_pct(t):
+        positions, _ = validate_positions(t.assign(avg_cost=float("nan")), MARKET)
+        comp = analyze(positions, MARKET, holdings).companies
+        row = comp[comp["code"] == code]
+        return float(row["pct"].iloc[0]) if len(row) else 0.0
+
+    name = company_choice.rsplit("（", 1)[0]
+    try:
+        r = solve_target(_whatif_frame(table), code, (max_pct or 0) / 100, buy_code, MARKET, exposure_pct)
+    except ValueError as e:
+        return gr.update(), f"無法試算：{e}"
+    out = r["table"].rename(columns={"code": "代號", "shares": "股數"})
+    if r["status"] == "already":
+        return gr.update(), f"{name}目前占 {pct(r['current'])}，已經不超過 {max_pct:g}%，不需要調整。"
+    if r["status"] == "infeasible":
+        buy_w = ""
+        h = holdings.get(buy_code)
+        if h is not None:
+            w = h.stocks.loc[h.stocks["code"] == code, "weight"].sum()
+            if w > 0:
+                buy_w = f"{buy_code} 本身也持有{name}約 {pct(w)}，換過去會把一部分曝險買回來；"
+        return out, (f"**達不到 {max_pct:g}%**：即使賣出全部 {r['shares']:,} 股換成 {buy_code}，{name}仍占 "
+                     f"{pct(r['result'])}（目前 {pct(r['current'])}）。{buy_w}可以改換其他標的再試一次。"
+                     "下表已套用「全部賣出」的情況，按「比較調整前後」可查看。")
+    return out, (f"**試算結果**：至少需要{r['message']}，{name}穿透後占比從 {pct(r['current'])} 降到 "
+                 f"{pct(r['result'])}（上限 {max_pct:g}%）。已套用到下表，按「比較調整前後」查看完整變化。\n\n"
+                 "已把買進的 ETF 本身持有的部分、整股捨去的零頭都算進去。這是試算，不是買賣建議。")
+
+
+PHILOSOPHY_NOTE = ("條件是本專案設定的簡化門檻，用來對照組合結構，不代表任何特定人士的觀點，也不是買賣建議。"
+                   f"市值型 ETF：{'、'.join(MARKET_CAP_ETFS)}；高股息 ETF：{'、'.join(HIGH_DIVIDEND_ETFS)}；"
+                   "清單外的 ETF 歸為「其他 ETF」。")
+
+
+def philosophy_outputs(state, name):
+    if not state or not name:
+        return "請先完成分析", None
+    df = evaluate_philosophy(name, state["analysis"], state["holdings"], state["bench"])
+    md = f"**{name}**：{PHILOSOPHIES[name]}\n\n對照結果：**{summarize(df)}**\n\n<sub>{PHILOSOPHY_NOTE}</sub>"
+    return md, df
+
+
 def run_whatif(state, table):
     if not state:
         return "請先完成分析", None, None, None
@@ -330,10 +401,7 @@ def run_whatif(state, table):
     errors = [f"- {i.code} {i.message}" for i in issues if i.level == "error"]
     if positions.empty:
         return "\n".join(["調整後沒有可分析的持股"] + errors), None, None, None
-    provider, holdings = state["provider"], dict(state["holdings"])
-    for c in positions["code"]:
-        if MARKET.get(c)["is_etf"] and c not in holdings:
-            holdings[c] = provider.get(c)
+    holdings = _holdings_for(state, positions["code"])
     before, after = state["analysis"], analyze(positions, MARKET, holdings)
     flags_after = evaluate(after, holdings, compare(after, state["bench"], MARKET))
     changes = company_changes(before, after)
@@ -495,6 +563,10 @@ def create_app() -> gr.Blocks:
                 with gr.Row():
                     bench_ind_df = gr.Dataframe(label="產業比重 vs 大盤", interactive=False)
                     bench_comp_df = gr.Dataframe(label="主要公司比重 vs 大盤", interactive=False)
+            with gr.Tab("投資理念對照"):
+                ph_radio = gr.Radio(list(PHILOSOPHIES), value=list(PHILOSOPHIES)[0], label="選擇投資理念")
+                ph_md = gr.Markdown()
+                ph_df = gr.Dataframe(interactive=False, wrap=True)
             with gr.Tab("ETF 重疊"):
                 overlap_plot = gr.Plot(show_label=False)
                 overlap_df = gr.Dataframe(label="兩兩重疊度", interactive=False, wrap=True)
@@ -514,6 +586,14 @@ def create_app() -> gr.Blocks:
                     sw_shares = gr.Number(label="賣出股數", value=None, precision=0, scale=1)
                     sw_buy = gr.Textbox(label="換成代號", placeholder="例如 0050", scale=1)
                     sw_btn = gr.Button("等值換股（套用到下表）", scale=1)
+                with gr.Accordion("目標反推：想把某家公司降到多少？", open=True):
+                    gr.Markdown("設定上限，程式用實際分析反覆試算，找出至少要賣出多少股、換成指定標的才能達標。")
+                    with gr.Row():
+                        tg_company = gr.Dropdown([], label="直接持有的個股", scale=2)
+                        tg_pct = gr.Number(label="穿透後占比上限（%）", value=50, scale=1)
+                        tg_buy = gr.Textbox(label="換成代號", value="0050", scale=1)
+                        tg_btn = gr.Button("反推（套用到下表）", scale=1)
+                    tg_md = gr.Markdown()
                 adj_table = gr.Dataframe(headers=WHATIF_HEADERS, datatype=["str", "number"], column_count=2,
                                          interactive=True, label="調整後持股（分析完成後會帶入目前持股）")
                 wi_btn = gr.Button("比較調整前後", variant="primary")
@@ -546,11 +626,14 @@ def create_app() -> gr.Blocks:
         for trigger, fn, inputs in ((run_btn.click, run_analysis, [table, etf_file, use_search, provider_dd, model_dd]),
                                     (refresh_btn.click, refresh_stale, [state, provider_dd, model_dd])):
             trigger(fn, inputs, analysis_outputs).then(scenario_targets, [state, sc_type], sc_target).then(
-                show_company_sources, [state, company_dd], company_src_df)
+                show_company_sources, [state, company_dd], company_src_df).then(
+                target_choices, state, tg_company).then(philosophy_outputs, [state, ph_radio], [ph_md, ph_df])
         company_dd.change(show_company_sources, [state, company_dd], company_src_df)
         sc_type.change(scenario_targets, [state, sc_type], sc_target)
         sc_btn.click(run_scenario_ui, [state, sc_type, sc_target, sc_drop], [sc_md, sc_plot])
         sw_btn.click(whatif_swap, [adj_table, sw_sell, sw_shares, sw_buy], [adj_table, wi_md])
+        tg_btn.click(whatif_target, [state, adj_table, tg_company, tg_pct, tg_buy], [adj_table, tg_md])
+        ph_radio.change(philosophy_outputs, [state, ph_radio], [ph_md, ph_df])
         wi_btn.click(run_whatif, [state, adj_table], [wi_md, wi_metrics, wi_plot, wi_table])
         report_btn.click(ai_report, [state, provider_dd, model_dd, news_cb], report_md)
         for trigger in (question.submit, ask_btn.click):

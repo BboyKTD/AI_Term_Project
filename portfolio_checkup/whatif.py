@@ -38,6 +38,50 @@ def apply_swap(table: pd.DataFrame, sell_code: str, sell_shares: float, buy_code
     return df.reset_index(drop=True), msg
 
 
+def solve_target(table: pd.DataFrame, company_code: str, max_pct: float, buy_code: str, market,
+                 exposure_pct) -> dict:
+    """反推：至少賣出多少股 company_code（等值換成 buy_code），才能讓該公司穿透後占比 ≤ max_pct。
+
+    exposure_pct(table) 回傳該公司在調整後組合的穿透占比（實際跑完整分析），
+    所以買進的 ETF 若也持有該公司、整股捨去的零頭等效果都會算進去。用二分搜尋找最少股數。
+    """
+    company_code = str(company_code or "").strip().upper()
+    df = table.copy()
+    df["code"] = df["code"].astype(str).str.strip().str.upper()
+    df["shares"] = pd.to_numeric(df["shares"], errors="coerce").fillna(0.0)
+    held = int(df.loc[df["code"] == company_code, "shares"].sum())
+    if held <= 0:
+        raise ValueError(f"沒有直接持有 {company_code}，只能調整直接持有的個股（ETF 內的部位無法單獨賣出）")
+    if not 0 < max_pct < 1:
+        raise ValueError("目標上限需介於 0% 與 100% 之間")
+    if str(buy_code or "").strip().upper() == company_code:
+        raise ValueError("換成的代號不能和賣出的相同")
+
+    current = exposure_pct(df)
+    if current <= max_pct:
+        return {"status": "already", "shares": 0, "current": current, "result": current, "table": df, "message": ""}
+
+    def after(n):
+        new, msg = apply_swap(df, company_code, n, buy_code, market)
+        return exposure_pct(new), new, msg
+
+    best_all, table_all, msg_all = after(held)
+    if best_all > max_pct:
+        return {"status": "infeasible", "shares": held, "current": current, "result": best_all,
+                "table": table_all, "message": msg_all}
+    lo, hi = 1, held  # hi 一定達標
+    hi_res = (best_all, table_all, msg_all)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        res = after(mid)
+        if res[0] <= max_pct:
+            hi, hi_res = mid, res
+        else:
+            lo = mid + 1
+    return {"status": "ok", "shares": hi, "current": current, "result": hi_res[0], "table": hi_res[1],
+            "message": hi_res[2]}
+
+
 def compare_metrics(before: PortfolioAnalysis, after: PortfolioAnalysis,
                     flags_before: list[dict], flags_after: list[dict]) -> pd.DataFrame:
     def row(a: PortfolioAnalysis, flags):
